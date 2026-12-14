@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import binascii
 import json
 import logging
+import re
 import time
 from pathlib import Path
 from typing import Any, Dict, Optional, Set
@@ -32,6 +34,37 @@ from .vision import EyeSignalEngine
 
 logger = logging.getLogger("attune.server")
 ATTUNE_APP_KEY = web.AppKey("attune", "AttuneApp")
+PARTICIPANT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+
+
+@web.middleware
+async def attune_security_and_error_middleware(request: web.Request, handler):
+    try:
+        resp = await handler(request)
+    except web.HTTPException:
+        raise
+    except (json.JSONDecodeError, ValueError, KeyError, TypeError, binascii.Error) as exc:
+        resp = web.json_response({"error": f"Invalid request payload: {exc}"}, status=400)
+
+    # Local privacy & browser hardening headers
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    resp.headers.setdefault("Referrer-Policy", "no-referrer")
+    if request.path.startswith("/api/"):
+        resp.headers.setdefault("Cache-Control", "no-store")
+    return resp
+
+
+async def _read_json_dict(request: web.Request, allow_empty: bool = False) -> Dict[str, Any]:
+    raw = await request.text()
+    if not raw.strip():
+        if allow_empty:
+            return {}
+        raise ValueError("Empty JSON request body")
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError("JSON body must be an object")
+    return data
 
 
 class AttuneApp:
@@ -140,7 +173,10 @@ class AttuneApp:
         self.db.close()
 
     def build_web_app(self) -> web.Application:
-        app = web.Application(client_max_size=6 * 1024 * 1024)
+        app = web.Application(
+            client_max_size=6 * 1024 * 1024,
+            middlewares=[attune_security_and_error_middleware],
+        )
         app.on_startup.append(self._on_startup)
         app.on_cleanup.append(self._on_cleanup)
 
@@ -234,7 +270,22 @@ class AttuneApp:
         return web.json_response(self.db.get_settings())
 
     async def handle_patch_settings(self, request: web.Request) -> web.Response:
-        patch = await request.json()
+        patch = await _read_json_dict(request)
+        if "participant_id" in patch:
+            pid = str(patch["participant_id"]).strip()
+            if not PARTICIPANT_ID_RE.match(pid):
+                raise ValueError("participant_id must be 1-32 chars of letters, digits, '-' or '_'")
+            patch["participant_id"] = pid
+        if "q3_probability" in patch:
+            q3p = float(patch["q3_probability"])
+            if not 0.0 <= q3p <= 1.0:
+                raise ValueError("q3_probability must be between 0.0 and 1.0")
+            patch["q3_probability"] = q3p
+        if "ear_closure_ratio" in patch:
+            ratio = float(patch["ear_closure_ratio"])
+            if not 0.40 <= ratio <= 0.95:
+                raise ValueError("ear_closure_ratio must be between 0.40 and 0.95")
+            patch["ear_closure_ratio"] = ratio
         updated = self.db.update_settings(patch)
         if "sampling_strategy" in patch and not self.manager.active_session_id:
             self.manager.sampling_strategy = updated["sampling_strategy"]
@@ -258,7 +309,7 @@ class AttuneApp:
         return web.json_response(self.manager.get_researcher_schedule_debug())
 
     async def handle_session_start(self, request: web.Request) -> web.Response:
-        body = await request.json() if request.can_read_body else {}
+        body = await _read_json_dict(request, allow_empty=True)
         state = self.manager.start_session(
             activity=body.get("activity", self.manager.activity),
             agent_stage=body.get("agent_stage", "none"),
@@ -267,7 +318,7 @@ class AttuneApp:
         return web.json_response(state)
 
     async def handle_session_pause(self, request: web.Request) -> web.Response:
-        body = await request.json() if request.can_read_body else {}
+        body = await _read_json_dict(request, allow_empty=True)
         return web.json_response(
             self.manager.pause_session(
                 reason=body.get("reason", "break"),
@@ -276,7 +327,7 @@ class AttuneApp:
         )
 
     async def handle_session_bookmark(self, request: web.Request) -> web.Response:
-        body = await request.json() if request.can_read_body else {}
+        body = await _read_json_dict(request, allow_empty=True)
         return web.json_response(
             self.manager.update_resume_bookmark(
                 resume_bookmark=body.get("resume_bookmark"),
@@ -285,7 +336,7 @@ class AttuneApp:
         )
 
     async def handle_eye_consent(self, request: web.Request) -> web.Response:
-        body = await request.json()
+        body = await _read_json_dict(request)
         granted = bool(body.get("granted", False))
         purge = bool(body.get("purge_eye_samples", False))
         res = self.manager.set_eye_consent(granted=granted, purge_eye_samples=purge)
@@ -295,12 +346,12 @@ class AttuneApp:
         return web.json_response(self.manager.resume_session())
 
     async def handle_session_end(self, request: web.Request) -> web.Response:
-        body = await request.json() if request.can_read_body else {}
+        body = await _read_json_dict(request, allow_empty=True)
         create_anchor = bool(body.get("create_end_anchor", True))
         return web.json_response(self.manager.end_session(create_end_anchor=create_anchor))
 
     async def handle_session_activity(self, request: web.Request) -> web.Response:
-        body = await request.json()
+        body = await _read_json_dict(request)
         return web.json_response(
             self.manager.set_activity(
                 activity=body.get("activity", self.manager.activity),
@@ -315,7 +366,7 @@ class AttuneApp:
 
     async def handle_session_notes(self, request: web.Request) -> web.Response:
         sid = request.match_info["session_id"]
-        body = await request.json()
+        body = await _read_json_dict(request)
         notes = str(body.get("notes", ""))[:500]
         updated = self.db.update_session(sid, notes=notes)
         if not updated:
@@ -331,7 +382,7 @@ class AttuneApp:
         )
 
     async def handle_manual_checkin(self, request: web.Request) -> web.Response:
-        body = await request.json() if request.can_read_body else {}
+        body = await _read_json_dict(request, allow_empty=True)
         if not self.manager.active_session_id:
             return web.json_response({"error": "No active work session. Start a session first."}, status=400)
         chk = self.manager.trigger_manual_checkin(
@@ -350,19 +401,16 @@ class AttuneApp:
 
     async def handle_checkin_submit(self, request: web.Request) -> web.Response:
         cid = request.match_info["checkin_id"]
-        body = await request.json()
-        try:
-            chk = self.manager.submit_checkin(cid, body)
-        except ValueError as exc:
-            return web.json_response({"error": str(exc)}, status=400)
+        body = await _read_json_dict(request)
+        chk = self.manager.submit_checkin(cid, body)
         if not chk:
             return web.json_response({"error": "Check-in not found"}, status=404)
         return web.json_response({"checkin": chk, "state": self.manager.get_public_state()})
 
     async def handle_checkin_snooze(self, request: web.Request) -> web.Response:
         cid = request.match_info["checkin_id"]
-        body = await request.json() if request.can_read_body else {}
-        snooze_sec = int(body.get("snooze_sec", 300))
+        body = await _read_json_dict(request, allow_empty=True)
+        snooze_sec = max(10, min(900, int(body.get("snooze_sec", 300))))
         chk = self.manager.snooze_checkin(cid, snooze_sec=snooze_sec)
         if not chk:
             return web.json_response({"error": "Active check-in not found"}, status=404)
@@ -381,8 +429,8 @@ class AttuneApp:
         return web.json_response({"events": self.db.list_context_events(session_id=sid, participant_id=pid)})
 
     async def handle_post_context_event(self, request: web.Request) -> web.Response:
-        body = await request.json()
-        event_type = str(body.get("event_type", "custom"))
+        body = await _read_json_dict(request)
+        event_type = str(body.get("event_type", "custom"))[:64]
         res = self.manager.handle_context_event(
             event_type=event_type,
             payload=body.get("payload") or {},
@@ -394,7 +442,7 @@ class AttuneApp:
         return web.json_response(self.vision.get_latest_telemetry())
 
     async def handle_camera_frame(self, request: web.Request) -> web.Response:
-        body = await request.json()
+        body = await _read_json_dict(request)
         image_b64 = body.get("image")
         if not image_b64:
             return web.json_response({"error": "Missing image field"}, status=400)
@@ -404,14 +452,14 @@ class AttuneApp:
         return web.json_response(tel)
 
     async def handle_camera_preview(self, request: web.Request) -> web.Response:
-        body = await request.json()
+        body = await _read_json_dict(request)
         state = self.manager.set_preview_camera(bool(body.get("enabled", False)))
         await self.broadcast({"type": "session_updated", "data": state})
         return web.json_response(state)
 
     async def handle_camera_calibrate(self, request: web.Request) -> web.Response:
-        body = await request.json() if request.can_read_body else {}
-        dur = float(body.get("duration_sec", 3.0))
+        body = await _read_json_dict(request, allow_empty=True)
+        dur = max(1.0, min(10.0, float(body.get("duration_sec", 3.0))))
         res = self.vision.start_calibration(duration_sec=dur)
         self.manager.handle_context_event("calibration", {"duration_sec": dur})
         return web.json_response(res)
@@ -447,7 +495,9 @@ class AttuneApp:
         return web.json_response({"pvt_runs": self.db.list_pvt_runs(participant_id=pid, include_demo=include_demo)})
 
     async def handle_create_pvt(self, request: web.Request) -> web.Response:
-        body = await request.json()
+        body = await _read_json_dict(request)
+        if "started_at" not in body or "ended_at" not in body or "duration_sec" not in body:
+            raise ValueError("PVT run requires started_at, ended_at, and duration_sec")
         pid = body.get("participant_id") or self.db.get_setting("participant_id", "P01")
         run = self.db.create_pvt_run(
             participant_id=pid,

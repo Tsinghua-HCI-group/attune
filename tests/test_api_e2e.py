@@ -128,3 +128,40 @@ async def _run_e2e(tmp_path: Path) -> None:
 
 def test_api_end_to_end(tmp_path: Path) -> None:
     asyncio.run(_run_e2e(tmp_path))
+
+
+async def _run_security_and_validation(tmp_path: Path) -> None:
+    app = create_app(db_path=tmp_path / "sec.db", tick_interval_sec=0.5)
+    async with TestClient(TestServer(app)) as client:
+        # 1. Security & privacy headers on API responses
+        r = await client.get("/api/health")
+        assert r.status == 200
+        assert r.headers.get("X-Content-Type-Options") == "nosniff"
+        assert r.headers.get("X-Frame-Options") == "SAMEORIGIN"
+        assert r.headers.get("Referrer-Policy") == "no-referrer"
+        assert r.headers.get("Cache-Control") == "no-store"
+
+        # 2. Malformed JSON returns clean 400 instead of 500
+        r = await client.post("/api/events/context", data="{not-valid-json", headers={"Content-Type": "application/json"})
+        assert r.status == 400
+        err = await r.json()
+        assert "Invalid request payload" in err["error"]
+
+        # 3. Participant ID validation rejects unsafe chars
+        r = await client.patch("/api/settings", json={"participant_id": "../etc/passwd"})
+        assert r.status == 400
+
+        # 4. Out-of-bounds q3_probability and missing PVT fields return 400
+        r = await client.patch("/api/settings", json={"q3_probability": 1.8})
+        assert r.status == 400
+
+        r = await client.post("/api/pvt", json={"mode": "demo_30s"})
+        assert r.status == 400
+
+        # 5. Malformed base64 frame returns 400 cleanly
+        r = await client.post("/api/camera/frame", json={"image": "!!!not-base64!!!"})
+        assert r.status == 400
+
+
+def test_api_security_headers_and_input_validation(tmp_path: Path) -> None:
+    asyncio.run(_run_security_and_validation(tmp_path))

@@ -2,6 +2,13 @@
 
 All notable iterations and audit improvements to **Attune** are documented here.
 
+## [0.5.0] - 2026-12-14 (Audit Round 4: Security/Validation Middleware, Notifications, Full i18n & A11y)
+### Added
+- **Security & Error-Handling Middleware** (`attune_security_and_error_middleware` in `attune/server.py`): adds `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store` on all `/api/*` routes; returns structured `400 Bad Request` JSON for malformed JSON, missing fields, invalid base64, and out-of-range settings (`participant_id` sanitized to `[A-Za-z0-9_-]{1,32}`, `q3_probability` in `[0,1]`, `snooze_sec` in `[10,900]`).
+- **Low-Interruption Notifications & Optional Gentle Chime** (`static/js/app.js`): wires `desktop_notifications_enabled` (only notifies when browser tab is hidden) and optional WebAudio soft harmonic chime (`gentle_chime_enabled`, off by default).
+- **Full Chrome Bilingual Sync**: `syncChromeLanguage()` translates topbar tabs, widget navigation pills, privacy banner, and Personal Timetable/Profile headers across `bilingual`, `en`, and `zh`.
+- **Accessibility & Double-Click Safety**: added `@media (prefers-reduced-motion: reduce)` CSS support and `withActionLock()` guard preventing duplicate session start/end/check-in requests on rapid clicks.
+
 ## [0.4.0] - 2026-12-14 (Audit Round 3: Variance Decomposition, LOSO Eval, Session Drilldown & Research ZIP)
 ### Added
 - **Cohort Variance Decomposition** (`compute_variance_decomposition()` in `attune/analytics.py`): separates between-person, between-session, and within-session standard deviations and variance shares (PPTX Slide 10).

@@ -141,14 +141,18 @@ export function renderTimetablePanel(container, ctx) {
     <div class="panel-card">
       <div class="panel-header">
         <div>
-          <h2 class="panel-title">Personal Fatigue Profile · ${escapeHtml(profile.participant_id)}</h2>
+          <h2 class="panel-title">${lang === "zh" ? "个人疲劳画像" : "Personal Fatigue Profile"} · ${escapeHtml(profile.participant_id)}</h2>
           <p class="panel-subtitle">
-            Observations aligned by elapsed work time (0–120 min). Shaded bands indicate the 3 pilot sampling windows (0–25, 50–75, 95–120 min).
+            ${
+              lang === "zh"
+                ? "按已工作时长（0–120 分钟）对齐观测点；浅蓝底纹对应预实验三个随机采样窗口（0–25、50–75、95–120 分钟）。"
+                : "Observations aligned by elapsed work time (0–120 min). Shaded bands indicate the 3 pilot sampling windows (0–25, 50–75, 95–120 min)."
+            }
           </p>
         </div>
         <div class="seg-mini" id="prof-metric-switch">
-          <button type="button" class="${profileMetric === "fatigue" ? "active" : ""}" data-pm="fatigue">Mental Fatigue (0–100)</button>
-          <button type="button" class="${profileMetric === "focus" ? "active" : ""}" data-pm="focus">Focus (7 − Q1)</button>
+          <button type="button" class="${profileMetric === "fatigue" ? "active" : ""}" data-pm="fatigue">${lang === "zh" ? "脑力疲劳 (0–100)" : "Mental Fatigue (0–100)"}</button>
+          <button type="button" class="${profileMetric === "focus" ? "active" : ""}" data-pm="focus">${lang === "zh" ? "专注分 (7 − Q1)" : "Focus (7 − Q1)"}</button>
           <button type="button" class="${profileMetric === "perclos" ? "active" : ""}" data-pm="perclos">PERCLOS 60s (%)</button>
         </div>
       </div>
@@ -164,9 +168,13 @@ export function renderTimetablePanel(container, ctx) {
     <div class="panel-card">
       <div class="panel-header">
         <div>
-          <h2 class="panel-title">Personal Fatigue Timetable (Observe → Learn → Plan)</h2>
+          <h2 class="panel-title">${lang === "zh" ? "个人疲劳时间表（观察 → 学习 → 规划）" : "Personal Fatigue Timetable (Observe → Learn → Plan)"}</h2>
           <p class="panel-subtitle">
-            Planning support based on your repeated sessions — never a universal Pomodoro or compulsory reminder.
+            ${
+              lang === "zh"
+                ? "基于你的多次工作时段数据提供规划参考，而非一刀切的番茄钟或强制打断提醒。"
+                : "Planning support based on your repeated sessions — never a universal Pomodoro or compulsory reminder."
+            }
           </p>
         </div>
         ${

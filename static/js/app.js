@@ -52,6 +52,107 @@ function showToast(msg) {
   setTimeout(() => div.remove(), 3400);
 }
 
+function playGentleChime() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    [528, 660].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.0001, now + idx * 0.14);
+      gain.gain.exponentialRampToValueAtTime(0.035, now + idx * 0.14 + 0.04);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.14 + 0.28);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.14);
+      osc.stop(now + idx * 0.14 + 0.3);
+    });
+  } catch {
+    /* WebAudio blocked before user gesture */
+  }
+}
+
+function notifyPromptArrived(checkin) {
+  if (!checkin) return;
+  if (store.settings.gentle_chime_enabled) {
+    playGentleChime();
+  }
+  if (
+    store.settings.desktop_notifications_enabled !== false &&
+    document.hidden &&
+    "Notification" in window &&
+    Notification.permission === "granted"
+  ) {
+    try {
+      const lang = store.settings.language || "bilingual";
+      const title = lang === "zh" ? "Attune · 即时认知状态自评" : "Attune · Quick Check-in (5–10s)";
+      const body =
+        lang === "zh"
+          ? "仅需 2–3 题，可随时跳过或稍后作答。"
+          : "2–3 brief items about your state just before this prompt. Skippable anytime.";
+      const n = new Notification(title, { body, tag: checkin.checkin_id, silent: true });
+      n.onclick = () => {
+        window.focus();
+        n.close();
+      };
+    } catch {
+      /* ignore notification restrictions */
+    }
+  }
+}
+
+function syncChromeLanguage() {
+  const lang = store.settings.language || "bilingual";
+  const isZh = lang === "zh";
+  const setTxt = (id, en, zh) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = isZh ? zh : en;
+  };
+  setTxt("topbar-study-badge", "Work Session Study · v0.5", "工作时段预实验 · v0.5");
+  setTxt("tab-btn-timetable", "Personal Timetable", "个人疲劳时间表");
+  setTxt("tab-btn-camera", "Eye Signals HUD", "眼部信号监控");
+  setTxt("tab-btn-pvt", "PVT-B (3 min)", "PVT-B 警觉测试");
+  setTxt("tab-btn-study", "Pilot Study & Export", "预实验与数据导出");
+  setTxt("nav-pill-focus", "Focus", "专注");
+  setTxt("nav-pill-insights", "Insights", "复盘");
+  setTxt("nav-pill-settings", "Settings", "设置");
+  setTxt("btn-agent-waiting", "Agent Wait", "Agent 等待");
+  setTxt(
+    "privacy-note-text",
+    "Local-only processing · Raw video is never saved",
+    "纯本地内存处理 · 绝不保存或上传原始视频"
+  );
+  const langBtn = document.getElementById("btn-lang-toggle");
+  if (langBtn) {
+    langBtn.textContent = lang === "zh" ? "中文" : lang === "en" ? "EN" : "EN / 中";
+  }
+  const modeBtn = document.getElementById("btn-mode-toggle");
+  if (modeBtn) {
+    modeBtn.textContent = store.compactMode
+      ? isZh
+        ? "完整工作台"
+        : "Full Studio"
+      : isZh
+        ? "浮窗模式"
+        : "Widget Mode";
+  }
+}
+
+let actionBusy = false;
+async function withActionLock(fn) {
+  if (actionBusy) return;
+  actionBusy = true;
+  try {
+    return await fn();
+  } finally {
+    actionBusy = false;
+  }
+}
+
 // Controllers
 let socket = null;
 
@@ -155,10 +256,7 @@ const pvtCtrl = new PvtController(els.panelPvt, {
 function applyBodyMode() {
   document.body.classList.toggle("mode-widget", store.compactMode);
   document.body.classList.toggle("mode-studio", !store.compactMode);
-  const modeBtn = document.getElementById("btn-mode-toggle");
-  if (modeBtn) {
-    modeBtn.textContent = store.compactMode ? "Full Studio" : "Widget Mode";
-  }
+  syncChromeLanguage();
 }
 
 function setWidgetView(view) {
@@ -273,42 +371,47 @@ function getWidgetCtx() {
         store.state = await api.setActivity(activity);
         renderAllWidget();
       },
-      onStartSession: async () => {
-        store.state = await api.startSession({ activity: store.state.activity || "research_writing" });
-        cameraCtrl.syncStream(store.state, store.settings);
-        syncActiveCheckinUI();
-        renderAllWidget();
-        showToast("Work session started");
-      },
-      onPauseSession: async () => {
-        store.state = await api.pauseSession();
-        cameraCtrl.syncStream(store.state, store.settings);
-        renderAllWidget();
-      },
-      onResumeSession: async () => {
-        store.state = await api.resumeSession();
-        cameraCtrl.syncStream(store.state, store.settings);
-        renderAllWidget();
-      },
-      onEndSession: async () => {
-        store.state = await api.endSession(true);
-        cameraCtrl.syncStream(store.state, store.settings);
-        syncActiveCheckinUI();
-        await refreshAnalytics();
-        renderAllWidget();
-        showToast("Session ended & saved");
-      },
-      onManualCheckin: async () => {
-        try {
-          const res = await api.triggerManualCheckin({ trigger_type: "self_initiated" });
-          if (res.checkin) {
-            store.state.active_checkin = res.checkin;
-            syncActiveCheckinUI();
+      onStartSession: () =>
+        withActionLock(async () => {
+          store.state = await api.startSession({ activity: store.state.activity || "research_writing" });
+          cameraCtrl.syncStream(store.state, store.settings);
+          syncActiveCheckinUI();
+          renderAllWidget();
+          showToast(store.settings.language === "zh" ? "已开始专注时段" : "Work session started");
+        }),
+      onPauseSession: () =>
+        withActionLock(async () => {
+          store.state = await api.pauseSession({ reason: "break" });
+          cameraCtrl.syncStream(store.state, store.settings);
+          renderAllWidget();
+        }),
+      onResumeSession: () =>
+        withActionLock(async () => {
+          store.state = await api.resumeSession();
+          cameraCtrl.syncStream(store.state, store.settings);
+          renderAllWidget();
+        }),
+      onEndSession: () =>
+        withActionLock(async () => {
+          store.state = await api.endSession(true);
+          cameraCtrl.syncStream(store.state, store.settings);
+          syncActiveCheckinUI();
+          await refreshAnalytics();
+          renderAllWidget();
+          showToast(store.settings.language === "zh" ? "本次工作已结束并保存" : "Session ended & saved");
+        }),
+      onManualCheckin: () =>
+        withActionLock(async () => {
+          try {
+            const res = await api.triggerManualCheckin({ trigger_type: "self_initiated" });
+            if (res.checkin) {
+              store.state.active_checkin = res.checkin;
+              syncActiveCheckinUI();
+            }
+          } catch (err) {
+            showToast(err.message);
           }
-        } catch (err) {
-          showToast(err.message);
-        }
-      },
+        }),
       onOpenCameraHud: () => {
         setStudioTab("camera");
       },
@@ -576,7 +679,8 @@ async function init() {
       } else if (msg.type === "checkin_prompt") {
         store.state.active_checkin = msg.data;
         syncActiveCheckinUI();
-        showToast("Quick cognitive check-in ready");
+        notifyPromptArrived(msg.data);
+        showToast(store.settings.language === "zh" ? "即时认知状态自评已就绪" : "Quick cognitive check-in ready");
       } else if (msg.type === "checkin_expired") {
         store.state.active_checkin = null;
         syncActiveCheckinUI();

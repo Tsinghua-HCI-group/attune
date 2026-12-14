@@ -54,3 +54,16 @@ This document records systematic engineering, psychometric, privacy, vision-pipe
 ### Changes & Verification
 - Added `compute_variance_decomposition()`, `compute_exploratory_loso_evaluation()` (Leave-One-Session-Out Ridge CV), `attune/codebook.py` (`DATA_DICTIONARY.md` + `GET /api/export/bundle.zip`), `PATCH /api/sessions/{id}/notes`, UI cards in Personal Timetable & Pilot Study tabs, and `multimodal_perclos_vs_fatigue.png` in CLI report generator.
 - **Result**: `pytest -v` -> **16 passed**, 0 warnings (verified variance share sum ≈ 100%, 6-fold LOSO CV execution, ZIP codebook contents, and dual matplotlib plot generation).
+
+---
+
+## Round 4 Audit (`v0.5.0`) — Security/Error Middleware, Low-Interruption Notifications, Complete i18n & A11y
+### Findings Identified
+1. **HTTP 500 on Malformed Inputs**: Malformed JSON, invalid base64 frames, missing PVT fields, or unsafe `participant_id` strings could throw unhandled exceptions (`500`) instead of returning structured `400` responses; API responses lacked `Cache-Control: no-store` and standard security headers.
+2. **Unwired Notification Toggles**: Round 1 added `desktop_notifications_enabled` and `gentle_chime_enabled` in Settings, but `checkin_prompt` did not yet trigger Web Notifications (when hidden) or the optional WebAudio chime.
+3. **Partial Bilingual Coverage**: Switching language to `zh` updated the check-in cards and Focus Widget, while topbar tabs, widget subbar, privacy footer, and Timetable headers remained English-only.
+4. **Action Race Conditions & Reduced Motion**: Rapid double-clicking Start/End/Check-in had no in-flight lock, and animations did not check `prefers-reduced-motion`.
+
+### Changes & Verification
+- Added `attune_security_and_error_middleware`, `_read_json_dict()`, strict parameter bounds validation, Web Notification + subtle WebAudio chime wiring, `syncChromeLanguage()`, bilingual dashboard headers, `@media (prefers-reduced-motion: reduce)`, and `withActionLock()`.
+- **Result**: `pytest -v` -> **17 passed**, 0 warnings (added `test_api_security_headers_and_input_validation`).
