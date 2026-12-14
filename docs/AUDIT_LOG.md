@@ -106,3 +106,17 @@ This document records systematic engineering, psychometric, privacy, vision-pipe
 ### Changes & Verification
 - Added `compute_pilot_readiness()`, `GET /api/insights/readiness`, Staged Enrollment Readiness Checklist UI card (6 gates with `PASS / CHECK / PENDING` status), and immediate post-run PVT-B KPI summary cards.
 - **Result**: `pytest -v` -> **22 passed**, 0 warnings (verified empty DB -> `0/6 not_started` and seeded 6-participant pilot DB -> `6/6 ready`).
+
+---
+
+## Round 8 Audit (`v0.9.0`) — Deep Database Diagnostics, Offline QA Validator CLI & Full v0.9 Browser E2E
+### Findings Identified
+1. **No Deep Storage Integrity Endpoint**: `/api/health` only verified HTTP liveness without checking SQLite `PRAGMA integrity_check`, WAL mode, disk usage, or orphaned rows.
+2. **No Standalone Offline Pre-Analysis QA Validator**: Researchers needed a one-command script to verify participant `.db` files for psychometric scale bounds, timestamp ordering, and Stage-1 pilot readiness prior to running statistical scripts.
+3. **Critical Chronotype Overwrite Bugs (caught by offline QA validator & Chrome E2E!)**: Both `AttuneDB._ensure_default_settings()` and `AttuneDB.update_settings({"participant_id": ...})` passed the stale default `chronotype` (`"intermediate"`) into `ensure_participant()`, silently overwriting `"morning"` / `"evening"` chronotypes whenever the server restarted, an export script ran, or a researcher switched participants in the topbar dropdown.
+
+### Changes & Verification
+- Fixed `AttuneDB._ensure_default_settings()` and `AttuneDB.update_settings()` to preserve recorded participant chronotypes and mirror the switched participant's true chronotype into settings; added `AttuneDB.get_diagnostics()`, `GET /api/diagnostics/health-deep`, and `scripts/verify_pilot_data.py`; unified version to `0.9.0` across backend, frontend, and `README.md`.
+- **Static Checks**: `py_compile` across all Python files + `node --check` across all 11 ES modules -> 0 syntax errors.
+- **Automated Tests**: `pytest -v` -> **22 passed**, 0 warnings (including deep health endpoint, readiness endpoint, and offline QA validator CLI on seeded pilot DB).
+- **Headless Chrome E2E (`v0.9.0`)**: Verified `AI Collaboration` inline `Agent Stage` selector, Settings `<details>` accordion persistence across toggles, multi-participant `Recording: P01` pill isolation, 6/6 Staged Enrollment Pilot Readiness Gates card, Work Context Event Stream, and 0 uncaught runtime errors.

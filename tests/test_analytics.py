@@ -102,3 +102,18 @@ def test_seeded_pilot_analytics_and_cli_export(tmp_path: Path) -> None:
     ):
         p = out_dir / fname
         assert p.exists() and p.stat().st_size > 0
+
+    # Verify offline QA validator CLI passes on seeded pilot DB
+    verify_script = Path(__file__).resolve().parent.parent / "scripts" / "verify_pilot_data.py"
+    vproc = subprocess.run(
+        [sys.executable, str(verify_script), "--db", str(db_path), "--json"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    import json
+
+    vreport = json.loads(vproc.stdout)
+    assert vreport["ok"] is True
+    assert vreport["diagnostics"]["sqlite_integrity"] == "ok"
+    assert vreport["pilot_readiness"]["overall_status"] == "ready"

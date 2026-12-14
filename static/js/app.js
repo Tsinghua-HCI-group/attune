@@ -14,7 +14,7 @@ import { renderSettingsCard } from "./settings.js";
 import { renderFocusWidget, updateFocusTimerOnly } from "./widget.js";
 
 const store = {
-  version: "0.8.0",
+  version: "0.9.0",
   settings: {},
   activities: [],
   agentStages: [],

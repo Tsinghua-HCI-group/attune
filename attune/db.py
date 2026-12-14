@@ -259,7 +259,8 @@ class AttuneDB:
                 (k, json.dumps(v), now),
             )
         pid = self.get_setting("participant_id", "P01")
-        self.ensure_participant(pid, chronotype=self.get_setting("chronotype", "intermediate"))
+        # Never overwrite an existing participant's recorded chronotype when reopening DB
+        self.ensure_participant(pid, chronotype=None)
         self._conn.commit()
 
     # ---------------- Settings ----------------
@@ -292,9 +293,21 @@ class AttuneDB:
                         """,
                         (k, json.dumps(v), now),
                     )
-            if "participant_id" in patch or "chronotype" in patch:
+            if "chronotype" in patch:
                 s = self.get_settings()
                 self.ensure_participant(s["participant_id"], chronotype=s["chronotype"])
+            elif "participant_id" in patch:
+                pid = str(patch["participant_id"])
+                p_row = self.ensure_participant(pid, chronotype=None)
+                # Mirror the switched participant's recorded chronotype into settings so UI reflects truth
+                self._conn.execute(
+                    """
+                    INSERT INTO settings (key, value_json, updated_at)
+                    VALUES ('chronotype', ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at
+                    """,
+                    (json.dumps(p_row.get("chronotype", "intermediate")), now),
+                )
             self._conn.commit()
             return self.get_settings()
 
@@ -1193,3 +1206,23 @@ class AttuneDB:
             "pvt_runs": self.list_pvt_runs(include_demo=include_demo, limit=10000),
             "context_events": self.list_context_events(limit=50000),
         }
+
+    def get_diagnostics(self) -> Dict[str, Any]:
+        """Run SQLite integrity check and table/orphan diagnostics for pilot study QA."""
+        with self._lock:
+            integrity = self._conn.execute("PRAGMA integrity_check").fetchone()[0]
+            journal_mode = self._conn.execute("PRAGMA journal_mode").fetchone()[0]
+            counts = {}
+            for tbl in ("participants", "sessions", "checkins", "eye_samples", "context_events", "pvt_runs"):
+                counts[tbl] = int(self._conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0])
+            orphaned_answering = int(
+                self._conn.execute("SELECT COUNT(*) FROM checkins WHERE status = 'answering'").fetchone()[0]
+            )
+            size_bytes = self.db_path.stat().st_size if self.db_path.exists() else 0
+            return {
+                "sqlite_integrity": integrity,
+                "journal_mode": journal_mode,
+                "db_size_kb": round(size_bytes / 1024.0, 1),
+                "table_counts": counts,
+                "orphaned_answering_checkins": orphaned_answering,
+            }

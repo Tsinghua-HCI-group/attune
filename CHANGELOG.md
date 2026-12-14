@@ -2,6 +2,13 @@
 
 All notable iterations and audit improvements to **Attune** are documented here.
 
+## [0.9.0] - 2026-12-14 (Audit Round 8: Deep DB Diagnostics, Offline QA Validator CLI & Final E2E)
+### Added
+- **Deep Diagnostics Endpoint** (`AttuneDB.get_diagnostics()`, `GET /api/diagnostics/health-deep`): executes SQLite `PRAGMA integrity_check`, reports WAL mode, DB size (KB), table row counts, orphaned `"answering"` check-ins, active WebSocket connections, and uptime.
+- **Offline Pilot Study QA Validator CLI** (`scripts/verify_pilot_data.py`): verifies SQLite integrity, psychometric scale bounds (`Q1 1..6`, `Q2 0..100`, `Q3 1..7`), timestamp monotonicity (`prompt <= answer_started <= answered`), foreign-key integrity, and all 6 Slide-7 pilot readiness gates.
+### Fixed
+- **Chronotype Preservation on DB Reopen & Participant Switching**: `AttuneDB._ensure_default_settings()` and `AttuneDB.update_settings()` no longer overwrite a participant's recorded `chronotype` when restarting the server, running export/QA scripts, or switching the viewed participant in the UI; switching participants now mirrors the participant's true chronotype into settings.
+
 ## [0.8.0] - 2026-12-14 (Audit Round 7: Staged Enrollment Pilot Readiness Gates & PVT-B Summary Card)
 ### Added
 - **Staged Enrollment Pilot Readiness Engine** (`compute_pilot_readiness()` in `attune/analytics.py`, `GET /api/insights/readiness`, and checklist card in `static/js/dashboard.js`): evaluates all 6 PPTX Slide-7 Stage-1 feasibility gates before scaling from 2 to 6 participants (Stage-1 ≥2 participants × ≥2 days, chronotype spread ≥2 morning & ≥2 evening, informed consent & personal EAR calibration coverage, ≥70% pre-prompt camera valid ratio, ≤30s survey burden + ≤5-min primary alignment + per-item Q1/Q2/Q3 medians, and zero orphaned/unmatched records + daily PVT-B coverage).

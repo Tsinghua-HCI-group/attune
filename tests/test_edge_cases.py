@@ -222,7 +222,11 @@ def test_multi_participant_switch_never_contaminates_active_session(tmp_path: Pa
         assert mgr.get_public_state()["active_participant_id"] == "P01"
 
         # Researcher switches topbar dropdown to inspect P02 while P01's session is still running
-        db.update_settings({"participant_id": "P02"})
+        db.ensure_participant("P02", chronotype="morning")
+        updated_settings = db.update_settings({"participant_id": "P02"})
+        # Switching participant_id must preserve P02's recorded chronotype & reflect it in settings!
+        assert db.get_participant("P02")["chronotype"] == "morning"
+        assert updated_settings["chronotype"] == "morning"
         st = mgr.get_public_state()
         assert st["active_participant_id"] == "P01"
         assert st["viewing_participant_id"] == "P02"

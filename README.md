@@ -1,4 +1,4 @@
-# Attune. — Low-Burden Multimodal Cognitive Fatigue Sensing & Session Study (v0.6.0)
+# Attune. — Low-Burden Multimodal Cognitive Fatigue Sensing & Session Study (v0.9.0)
 
 **Team 7** — Chen Ruoqu (陈若蕖) · Luo Keyun (骆科运) · Bo Jiawei (薄佳为) · Wang Yiying (王伊莹)
 
@@ -66,13 +66,17 @@ curl -X POST http://127.0.0.1:8765/api/events/context \
 
 ---
 
-## Research Export & Plot Generation
+## Research Export, QA Validator & Plot Generation
 
-Use the **Pilot Study & Export** tab (`Download Research ZIP (+ Codebook)`) or CLI:
+Use the **Pilot Study & Export** tab (`Download Research ZIP (+ Codebook)`) or CLI tools:
 ```bash
+# Export CSVs, DATA_DICTIONARY.md, cohort scatter & PERCLOS-vs-fatigue plots
 python3 scripts/export_study_report.py --out ./exports
+
+# Audit a pilot SQLite database (SQLite integrity, scale bounds, timestamps, 6 Stage-1 readiness gates)
+python3 scripts/verify_pilot_data.py --db ./data/attune.db
 ```
-Outputs `attune_*.csv`, `attune_study_overview.json`, `DATA_DICTIONARY.md`, `cohort_fatigue_profile.png`, and `multimodal_perclos_vs_fatigue.png`.
+Runtime deep diagnostics are also exposed locally at `GET /api/diagnostics/health-deep` and `GET /api/insights/readiness`.
 
 ---
 

@@ -115,6 +115,18 @@ async def _run_e2e(tmp_path: Path) -> None:
         assert "attention_positive_focus" in csv_body
         assert "48.0" in csv_body
 
+        r = await client.get("/api/diagnostics/health-deep")
+        assert r.status == 200
+        deep = await r.json()
+        assert deep["status"] == "ok"
+        assert deep["database"]["sqlite_integrity"] == "ok"
+        assert deep["database"]["orphaned_answering_checkins"] == 0
+
+        r = await client.get("/api/insights/readiness")
+        assert r.status == 200
+        readiness = await r.json()
+        assert readiness["total_gates"] == 6
+
         r = await client.get("/api/export/bundle.zip")
         assert r.status == 200
         import io, zipfile

@@ -89,6 +89,7 @@ class AttuneApp:
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self.enable_native_camera = enable_native_camera
         self.tick_interval_sec = tick_interval_sec
+        self._started_at_s = time.time()
         self._bg_tasks: list[asyncio.Task] = []
 
         self.manager = SessionManager(
@@ -184,6 +185,7 @@ class AttuneApp:
 
         # API routes
         app.router.add_get("/api/health", self.handle_health)
+        app.router.add_get("/api/diagnostics/health-deep", self.handle_health_deep)
         app.router.add_get("/api/bootstrap", self.handle_bootstrap)
         app.router.add_get("/api/settings", self.handle_get_settings)
         app.router.add_patch("/api/settings", self.handle_patch_settings)
@@ -252,6 +254,20 @@ class AttuneApp:
                 "vision_algorithm": self.vision.algorithm,
                 "question_version": QUESTION_VERSION,
                 "timestamp_ms": int(time.time() * 1000),
+            }
+        )
+
+    async def handle_health_deep(self, request: web.Request) -> web.Response:
+        diag = self.db.get_diagnostics()
+        return web.json_response(
+            {
+                "status": "ok" if diag["sqlite_integrity"] == "ok" else "degraded",
+                "version": __version__,
+                "uptime_sec": round(time.time() - self._started_at_s, 1),
+                "ws_clients": len(self._ws_clients),
+                "vision_algorithm": self.vision.algorithm,
+                "active_session_id": self.manager.active_session_id,
+                "database": diag,
             }
         )
 
