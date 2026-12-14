@@ -100,15 +100,30 @@ async def _run_e2e(tmp_path: Path) -> None:
                     break
             assert got_pong
 
-        # 5. End session & export CSV
+        # 5. End session, save session note, export CSV & research ZIP bundle
+        sid = st["active_session_id"]
         r = await client.post("/api/session/end", json={"create_end_anchor": False})
         assert r.status == 200
+
+        r = await client.patch(f"/api/sessions/{sid}/notes", json={"notes": "Focused morning coding block"})
+        assert r.status == 200
+        assert (await r.json())["session"]["notes"] == "Focused morning coding block"
 
         r = await client.get("/api/export/csv/checkins")
         assert r.status == 200
         csv_body = await r.text()
         assert "attention_positive_focus" in csv_body
         assert "48.0" in csv_body
+
+        r = await client.get("/api/export/bundle.zip")
+        assert r.status == 200
+        import io, zipfile
+
+        with zipfile.ZipFile(io.BytesIO(await r.read())) as zf:
+            names = set(zf.namelist())
+            assert "DATA_DICTIONARY.md" in names
+            assert "attune_checkins.csv" in names
+            assert "attune_study_overview.json" in names
 
 
 def test_api_end_to_end(tmp_path: Path) -> None:

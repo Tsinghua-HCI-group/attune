@@ -38,6 +38,8 @@ export const api = {
     apiRequest("/api/session/end", { method: "POST", body: { create_end_anchor } }),
   setActivity: (activity, agent_stage) =>
     apiRequest("/api/session/activity", { method: "PATCH", body: { activity, agent_stage } }),
+  updateSessionNotes: (session_id, notes) =>
+    apiRequest(`/api/sessions/${session_id}/notes`, { method: "PATCH", body: { notes } }),
   triggerManualCheckin: (payload = {}) =>
     apiRequest("/api/checkins/manual", { method: "POST", body: payload }),
   startAnswering: (id) => apiRequest(`/api/checkins/${id}/start`, { method: "POST" }),

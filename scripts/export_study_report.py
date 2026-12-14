@@ -17,8 +17,42 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
 from attune.analytics import compute_study_overview  # noqa: E402
+from attune.codebook import generate_data_dictionary_md  # noqa: E402
 from attune.config import DEFAULT_DB_PATH  # noqa: E402
 from attune.db import AttuneDB  # noqa: E402
+
+
+def generate_perclos_fatigue_figure(overview: dict, out_png: Path) -> None:
+    cohort = overview.get("cohort") or []
+    xs, ys, colors = [], [], []
+    palette = ["#1249FF", "#EA6A32", "#14A876", "#7C3AED", "#0EA5E9", "#E11D48"]
+    fig, ax = plt.subplots(figsize=(6.4, 4.2))
+    for idx, p in enumerate(cohort):
+        col = palette[idx % len(palette)]
+        px, py = [], []
+        for obs in p.get("observations", []):
+            if obs.get("pre_perclos_60s") is not None and obs.get("mental_fatigue_vas") is not None:
+                px.append(obs["pre_perclos_60s"])
+                py.append(obs["mental_fatigue_vas"])
+        if px:
+            ax.scatter(px, py, color=col, alpha=0.82, s=42, label=p["participant_id"])
+            xs.extend(px)
+            ys.extend(py)
+            colors.append(col)
+    if not xs:
+        plt.close(fig)
+        return
+    ax.set_xlabel("Pre-prompt PERCLOS 60s (% of valid frames)", fontsize=10.5)
+    ax.set_ylabel("Mental fatigue VAS (0–100)", fontsize=10.5)
+    ax.set_title("Exploratory Multimodal Check: Pre-Prompt PERCLOS vs. Mental Fatigue", fontsize=11, fontweight="bold")
+    ax.set_ylim(0, 100)
+    ax.grid(color="#E5E9F0", linewidth=0.8)
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+    ax.legend(frameon=False, ncol=3, fontsize=9)
+    fig.tight_layout()
+    fig.savefig(out_png, dpi=180)
+    plt.close(fig)
 
 
 def generate_cohort_figure(overview: dict, out_png: Path) -> None:
@@ -98,8 +132,10 @@ def main() -> None:
         (out_dir / "attune_study_overview.json").write_text(
             json.dumps(overview, ensure_ascii=False, indent=2), encoding="utf-8"
         )
+        (out_dir / "DATA_DICTIONARY.md").write_text(generate_data_dictionary_md(), encoding="utf-8")
         if overview["cohort"]:
             generate_cohort_figure(overview, out_dir / "cohort_fatigue_profile.png")
+            generate_perclos_fatigue_figure(overview, out_dir / "multimodal_perclos_vs_fatigue.png")
 
         print(f"Exported study CSVs & overview to {out_dir}")
     finally:

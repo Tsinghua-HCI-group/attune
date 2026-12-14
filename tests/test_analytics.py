@@ -48,9 +48,21 @@ def test_seeded_pilot_analytics_and_cli_export(tmp_path: Path) -> None:
         assert band_map["0–25 min"]["fatigue_mean"] < band_map["95–120 min"]["fatigue_mean"]
         assert band_map["0–25 min"]["coverage"] in ("preliminary", "emerging")
 
+        # LOSO exploratory model comparison should run across 6 sessions
+        loso = prof["loso_evaluation"]
+        assert loso["status"] == "exploratory_loso_cv"
+        assert loso["n_sessions_cv"] >= 5
+        assert loso["baseline_mae"] is not None and loso["multimodal_mae"] is not None
+        assert len(prof["recent_sessions"]) == 6
+
         overview = compute_study_overview(db)
         assert overview["participant_count"] == 6
         assert overview["total_sessions"] == 36
+        vd = overview["cohort_variance_decomposition"]
+        assert vd["status"] == "exploratory"
+        assert vd["between_person_sd"] is not None and vd["within_session_sd"] is not None
+        share_sum = sum(vd["var_share_pct"].values())
+        assert 99.0 <= share_sum <= 101.0
         chrono_map = {c["participant_id"]: c["chronotype"] for c in overview["cohort"]}
         assert chrono_map["P01"] == "morning"
         assert chrono_map["P02"] == "morning"
@@ -75,7 +87,9 @@ def test_seeded_pilot_analytics_and_cli_export(tmp_path: Path) -> None:
         "attune_eye_samples.csv",
         "attune_pvt_runs.csv",
         "attune_study_overview.json",
+        "DATA_DICTIONARY.md",
         "cohort_fatigue_profile.png",
+        "multimodal_perclos_vs_fatigue.png",
     ):
         p = out_dir / fname
         assert p.exists() and p.stat().st_size > 0

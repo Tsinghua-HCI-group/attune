@@ -381,7 +381,17 @@ function renderWorkspacePanels() {
     profile: store.profile,
     settings: store.settings,
     activities: store.activities,
-    callbacks: { onSeedDemo: handleSeedDemo },
+    callbacks: {
+      onSeedDemo: handleSeedDemo,
+      onSaveSessionNote: async (sid, note) => {
+        try {
+          await api.updateSessionNotes(sid, note);
+          showToast("Session note saved");
+        } catch (err) {
+          showToast(err.message);
+        }
+      },
+    },
   });
   cameraCtrl.render();
   renderStudyPanel(els.panelStudy, {

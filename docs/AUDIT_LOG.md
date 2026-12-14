@@ -41,3 +41,16 @@ This document records systematic engineering, psychometric, privacy, vision-pipe
 ### Changes & Verification
 - Re-engineered `_estimate_eye_patch_ear()` using interior-row iris span + vertical Sobel edge separation + anatomical eye-ROI fallback; added EMA face-box smoothing; clamped standby gap `dt = 0.15s`; persisted `pre_mean_blink_dur_ms`, `pre_prolonged_closures`, `pre_ear_baseline_delta`, `eye_perclos_definition`; added browser frame in-flight backpressure & Eye HUD inline consent banner.
 - **Result**: `pytest -v` -> **16 passed**, 0 warnings (verified OpenCV open `0.344` vs closed `0.112` discrimination, standby `dt` clamp, prolonged closure detection, and short-blink exclusion).
+
+---
+
+## Round 3 Audit (`v0.4.0`) — Statistical Rigor, Session History Drilldown & Research Export Reproducibility
+### Findings Identified
+1. **Missing Uncertainty / Variance Separation (PPTX Slide 10)**: The pilot analysis plan specifically requires separating between-person, between-session, and within-session variation; previously only raw scatter points and pairwise correlations were computed.
+2. **Missing Multimodal Added-Value Evaluation (RQ1 & Questionnaire PDF p.3)**: No held-out-session comparison existed to test whether adding eye features improves prediction beyond elapsed time and activity alone.
+3. **Missing Session-Level Drilldown & Notes**: Participants could not inspect individual session start→end fatigue deltas, break counts, or annotate contextual notes (e.g., sleep quality, urgent deadline).
+4. **Fragmented Research Export**: Exporting 5 separate CSVs lacked a unified codebook (`DATA_DICTIONARY.md`) clarifying scale direction (`attention_raw` vs `7 - raw`), missingness semantics, and calibrated PERCLOS definition.
+
+### Changes & Verification
+- Added `compute_variance_decomposition()`, `compute_exploratory_loso_evaluation()` (Leave-One-Session-Out Ridge CV), `attune/codebook.py` (`DATA_DICTIONARY.md` + `GET /api/export/bundle.zip`), `PATCH /api/sessions/{id}/notes`, UI cards in Personal Timetable & Pilot Study tabs, and `multimodal_perclos_vs_fatigue.png` in CLI report generator.
+- **Result**: `pytest -v` -> **16 passed**, 0 warnings (verified variance share sum ≈ 100%, 6-fold LOSO CV execution, ZIP codebook contents, and dual matplotlib plot generation).

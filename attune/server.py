@@ -16,6 +16,7 @@ from .analytics import (
     compute_personal_fatigue_profile,
     compute_study_overview,
 )
+from .codebook import build_research_zip_bytes
 from .config import (
     ACTIVITIES,
     AGENT_STAGES,
@@ -158,6 +159,7 @@ class AttuneApp:
         app.router.add_patch("/api/session/activity", self.handle_session_activity)
         app.router.add_patch("/api/session/bookmark", self.handle_session_bookmark)
         app.router.add_get("/api/sessions", self.handle_list_sessions)
+        app.router.add_patch("/api/sessions/{session_id}/notes", self.handle_session_notes)
 
         app.router.add_post("/api/consent/eye", self.handle_eye_consent)
 
@@ -188,6 +190,7 @@ class AttuneApp:
 
         app.router.add_get("/api/export/csv/{table}", self.handle_export_csv)
         app.router.add_get("/api/export/json", self.handle_export_json)
+        app.router.add_get("/api/export/bundle.zip", self.handle_export_zip)
 
         # WebSocket
         app.router.add_get("/ws", self.handle_ws)
@@ -309,6 +312,15 @@ class AttuneApp:
         pid = request.query.get("participant_id")
         include_demo = request.query.get("include_demo", "true").lower() != "false"
         return web.json_response({"sessions": self.db.list_sessions(participant_id=pid, include_demo=include_demo)})
+
+    async def handle_session_notes(self, request: web.Request) -> web.Response:
+        sid = request.match_info["session_id"]
+        body = await request.json()
+        notes = str(body.get("notes", ""))[:500]
+        updated = self.db.update_session(sid, notes=notes)
+        if not updated:
+            return web.json_response({"error": "Session not found"}, status=404)
+        return web.json_response({"session": updated})
 
     async def handle_list_checkins(self, request: web.Request) -> web.Response:
         pid = request.query.get("participant_id")
@@ -478,6 +490,15 @@ class AttuneApp:
             text=json.dumps(data, ensure_ascii=False, indent=2),
             content_type="application/json",
             headers={"Content-Disposition": 'attachment; filename="attune_study_export.json"'},
+        )
+
+    async def handle_export_zip(self, request: web.Request) -> web.Response:
+        include_demo = request.query.get("include_demo", "true").lower() != "false"
+        payload = build_research_zip_bytes(self.db, include_demo=include_demo)
+        return web.Response(
+            body=payload,
+            content_type="application/zip",
+            headers={"Content-Disposition": 'attachment; filename="attune_research_bundle.zip"'},
         )
 
     async def handle_ws(self, request: web.Request) -> web.WebSocketResponse:

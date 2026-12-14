@@ -2,6 +2,14 @@
 
 All notable iterations and audit improvements to **Attune** are documented here.
 
+## [0.4.0] - 2026-12-14 (Audit Round 3: Variance Decomposition, LOSO Eval, Session Drilldown & Research ZIP)
+### Added
+- **Cohort Variance Decomposition** (`compute_variance_decomposition()` in `attune/analytics.py`): separates between-person, between-session, and within-session standard deviations and variance shares (PPTX Slide 10).
+- **Within-Person Exploratory LOSO Model Comparison** (`compute_exploratory_loso_evaluation()`): strictly held-out Leave-One-Session-Out Ridge regression comparing `Time + Activity` baseline vs `Time + Activity + Eye Features (EAR, PERCLOS, Blink Rate)` with explicit small-N caveats (PPTX Slide 10 / RQ1).
+- **Recent Sessions Drilldown & Reflection Notes** (`PATCH /api/sessions/{session_id}/notes`): displays active/paused minutes, breaks taken, start-to-end fatigue anchor delta (`ΔFatigue`), and inline editable session notes.
+- **One-Click Research ZIP Bundle + Auto-Generated Codebook** (`GET /api/export/bundle.zip`, `attune/codebook.py`): packages all 6 CSV tables, `attune_study_overview.json`, and `DATA_DICTIONARY.md` documenting every scale direction, missingness code, and PERCLOS definition.
+- Extended `scripts/export_study_report.py` to output `DATA_DICTIONARY.md` and `multimodal_perclos_vs_fatigue.png`.
+
 ## [0.3.0] - 2026-12-14 (Audit Round 2: Vision Pipeline Accuracy, Prolonged Closures & Backpressure)
 ### Added
 - **Prolonged Eye Closure (`>= 400 ms`) & Blink Duration Tracking**: `EyeSignalEngine` now tracks `mean_blink_dur_ms`, `prolonged_closures`, individual `ear_baseline_delta`, and exact documented `eye_perclos_definition` (Abe 2023 reproducibility) persisted on every aligned check-in.

@@ -7,6 +7,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 from scipy import stats as scipy_stats
+from sklearn.linear_model import Ridge
+from sklearn.preprocessing import StandardScaler
 
 from .config import ACTIVITIES
 from .db import AttuneDB
@@ -38,6 +40,160 @@ def _safe_corr(xs: List[float], ys: List[float]) -> Dict[str, Any]:
         "spearman_p": round(float(sp), 4) if not math.isnan(sp) else None,
         "pearson_r": round(float(pr), 3) if not math.isnan(pr) else None,
         "note": "exploratory_small_n" if n < 10 else "exploratory",
+    }
+
+
+def compute_variance_decomposition(observations: List[Dict[str, Any]], value_key: str = "mental_fatigue_vas") -> Dict[str, Any]:
+    """Descriptive separation of between-person, between-session, and within-session variation (Slide 10)."""
+    valid = [o for o in observations if o.get(value_key) is not None and o.get("session_id")]
+    if len(valid) < 4:
+        return {
+            "status": "insufficient_data",
+            "n_observations": len(valid),
+            "n_sessions": len({o["session_id"] for o in valid}),
+            "n_participants": len({o.get("participant_id", "single") for o in valid}),
+            "between_person_sd": None,
+            "between_session_sd": None,
+            "within_session_sd": None,
+            "var_share_pct": None,
+        }
+
+    all_vals = [float(o[value_key]) for o in valid]
+    grand_mean = float(np.mean(all_vals))
+    total_sd = float(np.std(all_vals, ddof=1))
+
+    # Group by participant -> session
+    by_person: Dict[str, Dict[str, List[float]]] = {}
+    for o in valid:
+        pid = str(o.get("participant_id") or "single")
+        sid = str(o["session_id"])
+        by_person.setdefault(pid, {}).setdefault(sid, []).append(float(o[value_key]))
+
+    person_means = [float(np.mean([v for s_vals in ses_map.values() for v in s_vals])) for ses_map in by_person.values()]
+    between_person_var = float(np.var(person_means, ddof=1)) if len(person_means) >= 2 else 0.0
+
+    session_devs: List[float] = []
+    within_residuals: List[float] = []
+    for ses_map in by_person.values():
+        p_all = [v for s_vals in ses_map.values() for v in s_vals]
+        p_mean = float(np.mean(p_all))
+        for s_vals in ses_map.values():
+            s_mean = float(np.mean(s_vals))
+            session_devs.append(s_mean - p_mean)
+            if len(s_vals) >= 2:
+                for v in s_vals:
+                    within_residuals.append(v - s_mean)
+
+    between_session_var = float(np.var(session_devs, ddof=1)) if len(session_devs) >= 2 else 0.0
+    within_session_var = float(np.var(within_residuals, ddof=1)) if len(within_residuals) >= 2 else 0.0
+
+    var_sum = between_person_var + between_session_var + within_session_var
+    if var_sum > 1e-9:
+        shares = {
+            "between_person": round(100.0 * between_person_var / var_sum, 1),
+            "between_session": round(100.0 * between_session_var / var_sum, 1),
+            "within_session": round(100.0 * within_session_var / var_sum, 1),
+        }
+    else:
+        shares = {"between_person": 0.0, "between_session": 0.0, "within_session": 0.0}
+
+    return {
+        "status": "exploratory",
+        "n_observations": len(valid),
+        "n_sessions": sum(len(m) for m in by_person.values()),
+        "n_participants": len(by_person),
+        "grand_mean": round(grand_mean, 1),
+        "total_sd": round(total_sd, 1),
+        "between_person_sd": round(math.sqrt(between_person_var), 1) if len(person_means) >= 2 else None,
+        "between_session_sd": round(math.sqrt(between_session_var), 1) if len(session_devs) >= 2 else None,
+        "within_session_sd": round(math.sqrt(within_session_var), 1) if len(within_residuals) >= 2 else None,
+        "var_share_pct": shares,
+    }
+
+
+def compute_exploratory_loso_evaluation(observations: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Within-person Leave-One-Session-Out exploratory model comparison (Slide 10 / RQ1).
+
+    Compares:
+      Model A (Time + Activity baseline) vs
+      Model B (Time + Activity + Pre-prompt Eye features: EAR 120s, PERCLOS 60s, Blink rate)
+    Strictly held-out by session_id to prevent same-session leakage.
+    """
+    usable = [
+        o
+        for o in observations
+        if o.get("mental_fatigue_vas") is not None
+        and o.get("session_id")
+        and o.get("pre_ear_120s_mean") is not None
+        and o.get("pre_perclos_60s") is not None
+    ]
+    sessions = sorted({str(o["session_id"]) for o in usable})
+    if len(sessions) < 3 or len(usable) < 8:
+        return {
+            "status": "insufficient_data",
+            "n_sessions_cv": len(sessions),
+            "n_obs_cv": len(usable),
+            "baseline_mae": None,
+            "multimodal_mae": None,
+            "mae_delta": None,
+            "note": "Need >= 3 sessions and >= 8 eye-aligned observations for Leave-One-Session-Out CV.",
+        }
+
+    act_ids = [a["id"] for a in ACTIVITIES]
+
+    def build_row(o: Dict[str, Any], include_eye: bool) -> List[float]:
+        row = [float(o.get("elapsed_min") or 0.0)]
+        act = o.get("activity") or "other"
+        row.extend(1.0 if act == aid else 0.0 for aid in act_ids)
+        if include_eye:
+            row.append(float(o["pre_ear_120s_mean"]))
+            row.append(float(o["pre_perclos_60s"]))
+            row.append(float(o.get("pre_blink_rate") or 17.0))
+        return row
+
+    X_base = np.array([build_row(o, False) for o in usable], dtype=float)
+    X_multi = np.array([build_row(o, True) for o in usable], dtype=float)
+    y = np.array([float(o["mental_fatigue_vas"]) for o in usable], dtype=float)
+    sids = np.array([str(o["session_id"]) for o in usable])
+
+    base_errs: List[float] = []
+    multi_errs: List[float] = []
+    for hold_sid in sessions:
+        train_mask = sids != hold_sid
+        test_mask = sids == hold_sid
+        if np.sum(train_mask) < 4 or np.sum(test_mask) == 0:
+            continue
+        for X_mat, err_bucket in ((X_base, base_errs), (X_multi, multi_errs)):
+            scaler = StandardScaler()
+            X_tr = scaler.fit_transform(X_mat[train_mask])
+            X_te = scaler.transform(X_mat[test_mask])
+            model = Ridge(alpha=5.0)
+            model.fit(X_tr, y[train_mask])
+            preds = np.clip(model.predict(X_te), 0.0, 100.0)
+            err_bucket.extend(np.abs(preds - y[test_mask]).tolist())
+
+    if not base_errs or not multi_errs:
+        return {
+            "status": "insufficient_data",
+            "n_sessions_cv": len(sessions),
+            "n_obs_cv": len(usable),
+            "baseline_mae": None,
+            "multimodal_mae": None,
+            "mae_delta": None,
+            "note": "Insufficient folds for LOSO evaluation.",
+        }
+
+    b_mae = round(float(np.mean(base_errs)), 2)
+    m_mae = round(float(np.mean(multi_errs)), 2)
+    delta = round(m_mae - b_mae, 2)
+    return {
+        "status": "exploratory_loso_cv",
+        "n_sessions_cv": len(sessions),
+        "n_obs_cv": len(usable),
+        "baseline_mae": b_mae,
+        "multimodal_mae": m_mae,
+        "mae_delta": delta,
+        "note": "Exploratory Leave-One-Session-Out Ridge CV (negative MAE delta favors adding eye features; small-N heuristic only).",
     }
 
 
@@ -107,6 +263,7 @@ def compute_personal_fatigue_profile(
             {
                 "checkin_id": c["checkin_id"],
                 "session_id": c["session_id"],
+                "participant_id": participant_id,
                 "prompt_at": c["prompt_at"],
                 "elapsed_min": round(float(c.get("elapsed_work_sec") or 0.0) / 60.0, 1),
                 "mental_fatigue_vas": c.get("mental_fatigue_vas"),
@@ -121,6 +278,7 @@ def compute_personal_fatigue_profile(
                 "within_5min_primary": c.get("within_5min_primary"),
                 "pre_ear_120s_mean": c.get("pre_ear_120s_mean"),
                 "pre_perclos_60s": c.get("pre_perclos_60s"),
+                "pre_blink_rate": c.get("pre_blink_rate"),
                 "pre_valid_ratio": c.get("pre_valid_ratio"),
                 "eye_quality_flag": c.get("eye_quality_flag"),
             }
@@ -264,14 +422,48 @@ def compute_personal_fatigue_profile(
                 }
             )
 
+    # 6. Recent session history summaries for drilldown
+    checkins_by_session: Dict[str, int] = {}
+    for c in completed:
+        checkins_by_session[c["session_id"]] = checkins_by_session.get(c["session_id"], 0) + 1
+
+    recent_sessions = []
+    for s in sessions[:15]:
+        sf = s.get("start_fatigue_anchor")
+        ef = s.get("end_fatigue_anchor")
+        delta_f = round(float(ef) - float(sf), 1) if (sf is not None and ef is not None) else None
+        recent_sessions.append(
+            {
+                "session_id": s["session_id"],
+                "started_at": s["started_at"],
+                "status": s["status"],
+                "activity": s["current_activity"],
+                "active_min": round(float(s.get("active_duration_sec") or 0.0) / 60.0, 1),
+                "paused_min": round(float(s.get("paused_duration_sec") or 0.0) / 60.0, 1),
+                "breaks_count": int(s.get("breaks_count") or 0),
+                "checkins_completed": checkins_by_session.get(s["session_id"], 0),
+                "start_fatigue_anchor": sf,
+                "end_fatigue_anchor": ef,
+                "fatigue_delta": delta_f,
+                "notes": s.get("notes") or "",
+                "is_demo": bool(s.get("is_demo")),
+            }
+        )
+
+    variance_decomp = compute_variance_decomposition(observations)
+    loso_eval = compute_exploratory_loso_evaluation(observations)
+
     return {
         "participant_id": participant_id,
         "personal_mean_fatigue": round(personal_mean_fatigue, 1) if personal_mean_fatigue is not None else None,
         "observations": observations,
         "timetable": timetable,
         "associations": associations,
+        "variance_decomposition": variance_decomp,
+        "loso_evaluation": loso_eval,
         "feasibility": feasibility,
         "activity_summary": activity_summary,
+        "recent_sessions": recent_sessions,
         "pvt_runs": [
             {k: v for k, v in r.items() if k != "trials_json"}
             for r in pvt_runs[:20]
@@ -284,19 +476,23 @@ def compute_personal_fatigue_profile(
 
 
 def compute_study_overview(db: AttuneDB, include_demo: bool = True) -> Dict[str, Any]:
-    """Cross-participant pilot study overview (mirrors Slide 10 multi-participant grid)."""
+    """Cross-participant pilot study overview (mirrors Slide 10 multi-participant grid + variance decomposition)."""
     participants = db.list_participants()
     cohort = []
+    all_obs: List[Dict[str, Any]] = []
     for p in participants:
         pid = p["participant_id"]
         prof = compute_personal_fatigue_profile(db, pid, include_demo=include_demo)
         if prof["feasibility"]["sessions_recorded"] > 0 or prof["observations"]:
+            all_obs.extend(prof["observations"])
             cohort.append(
                 {
                     "participant_id": pid,
                     "chronotype": p.get("chronotype", "intermediate"),
                     "ear_baseline": p.get("ear_baseline"),
+                    "eye_consent_granted": bool(p.get("eye_consent_granted")),
                     "feasibility": prof["feasibility"],
+                    "loso_evaluation": prof["loso_evaluation"],
                     "observations": prof["observations"],
                 }
             )
@@ -305,5 +501,6 @@ def compute_study_overview(db: AttuneDB, include_demo: bool = True) -> Dict[str,
         "total_sessions": sum(c["feasibility"]["sessions_recorded"] for c in cohort),
         "total_scheduled_prompts": sum(c["feasibility"]["scheduled_prompts"] for c in cohort),
         "total_usable_multimodal_obs": sum(c["feasibility"]["usable_multimodal_obs"] for c in cohort),
+        "cohort_variance_decomposition": compute_variance_decomposition(all_obs),
         "cohort": cohort,
     }
