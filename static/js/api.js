@@ -67,6 +67,7 @@ export const api = {
   getPersonalProfile: (participant_id) =>
     apiRequest(`/api/insights/profile?participant_id=${encodeURIComponent(participant_id || "")}`),
   getStudyOverview: () => apiRequest("/api/insights/study-overview"),
+  getPilotReadiness: () => apiRequest("/api/insights/readiness"),
   listCheckins: (participant_id) =>
     apiRequest(`/api/checkins?participant_id=${encodeURIComponent(participant_id || "")}`),
   createPvtRun: (payload) => apiRequest("/api/pvt", { method: "POST", body: payload }),

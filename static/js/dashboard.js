@@ -266,8 +266,9 @@ export function renderTimetablePanel(container, ctx) {
 }
 
 export function renderStudyPanel(container, ctx) {
-  const { profile, studyOverview, recentCheckins, recentContextEvents, settings, callbacks } = ctx;
+  const { profile, studyOverview, pilotReadiness, recentCheckins, recentContextEvents, settings, callbacks } = ctx;
   const f = (profile && profile.feasibility) || {};
+  const lang = settings.language || "bilingual";
 
   const cohortCards = ((studyOverview && studyOverview.cohort) || [])
     .map(
@@ -354,6 +355,22 @@ export function renderStudyPanel(container, ctx) {
       `
       : "";
 
+  const gatesHtml = ((pilotReadiness && pilotReadiness.gates) || [])
+    .map((g) => {
+      const badgeCls = g.status === "pass" ? "emerging" : g.status === "warn" ? "preliminary" : "";
+      const badgeTxt = g.status === "pass" ? "PASS" : g.status === "warn" ? "CHECK" : "PENDING";
+      return `
+        <div class="band-card ${g.status === "pass" ? "deep_work" : g.status === "warn" ? "review_context" : "insufficient_data"}">
+          <div class="band-top">
+            <span class="band-time" style="font-size:13px;">${escapeHtml(lang === "zh" ? g.title_zh : g.title_en)}</span>
+            <span class="coverage-tag ${badgeCls}">${badgeTxt}</span>
+          </div>
+          <div class="band-suggestion">${escapeHtml(g.detail)}</div>
+        </div>
+      `;
+    })
+    .join("");
+
   container.innerHTML = `
     <div class="panel-card">
       <div class="panel-header">
@@ -390,6 +407,17 @@ export function renderStudyPanel(container, ctx) {
           <div class="stat-sub">Usable multimodal obs: ${f.usable_multimodal_obs || 0}</div>
         </div>
       </div>
+    </div>
+
+    <div class="panel-card">
+      <div class="panel-header">
+        <div>
+          <h3 class="panel-title">${lang === "zh" ? "预实验分阶段入组就绪度检查（Slide 7）" : "Staged Enrollment Pilot Readiness Gates (Slide 7)"}</h3>
+          <p class="panel-subtitle">Verify first 2 participants × 2 days (timing, camera validity, burden, chronotype balance, and record matching) before scaling to all 6 participants.</p>
+        </div>
+        <span class="studio-pill">${pilotReadiness ? `${pilotReadiness.passed_gates} / ${pilotReadiness.total_gates} Passed` : "—"}</span>
+      </div>
+      <div class="timetable-grid">${gatesHtml}</div>
     </div>
 
     <div class="panel-card">

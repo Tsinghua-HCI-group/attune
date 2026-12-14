@@ -31,6 +31,11 @@ export class PvtController {
     if (!this.running) this.render();
   }
 
+  setLastSummary(run) {
+    this.lastSummary = run;
+    if (!this.running) this.render();
+  }
+
   start(mode = "standard_3m") {
     this.stop(false);
     this.mode = mode;
@@ -204,6 +209,33 @@ export class PvtController {
       )
       .join("");
 
+    const summaryBanner = this.lastSummary
+      ? `
+        <div class="stat-grid" style="margin-top:14px;" id="pvt-last-summary">
+          <div class="stat-card">
+            <div class="stat-label">Last Run Median RT</div>
+            <div class="stat-val">${this.lastSummary.median_rt_ms ?? "—"} ms</div>
+            <div class="stat-sub">Valid: ${this.lastSummary.valid_trials}/${this.lastSummary.trial_count}</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Reciprocal Speed (1/RT)</div>
+            <div class="stat-val">${this.lastSummary.mean_inv_rt ?? "—"}</div>
+            <div class="stat-sub">s<sup>-1</sup> (higher = faster)</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Lapses (&ge; 355 ms)</div>
+            <div class="stat-val" style="color:${this.lastSummary.lapses_355ms > 0 ? "var(--status-amber)" : "var(--status-green)"}">${this.lastSummary.lapses_355ms}</div>
+            <div class="stat-sub">Fastest 10%: ${this.lastSummary.fastest_10pct_rt_ms ?? "—"} ms</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">False Starts (&lt; 100 ms)</div>
+            <div class="stat-val">${this.lastSummary.false_starts}</div>
+            <div class="stat-sub">Slowest 10%: ${this.lastSummary.slowest_10pct_rt_ms ?? "—"} ms</div>
+          </div>
+        </div>
+      `
+      : "";
+
     this.container.innerHTML = `
       <div class="panel-card">
         <div class="panel-header">
@@ -237,6 +269,7 @@ export class PvtController {
             ${this.running ? "Tap anywhere here or press SPACE as soon as the red millisecond counter starts" : "One daily PVT-B provides an objective vigilance reference — not a standalone cognitive fatigue ground truth."}
           </div>
         </div>
+        ${summaryBanner}
       </div>
 
       <div class="panel-card">

@@ -17,6 +17,7 @@ from . import __version__
 from .analytics import (
     compute_mini_insights,
     compute_personal_fatigue_profile,
+    compute_pilot_readiness,
     compute_study_overview,
 )
 from .codebook import build_research_zip_bytes
@@ -218,6 +219,7 @@ class AttuneApp:
         app.router.add_get("/api/insights/mini", self.handle_mini_insights)
         app.router.add_get("/api/insights/profile", self.handle_personal_profile)
         app.router.add_get("/api/insights/study-overview", self.handle_study_overview)
+        app.router.add_get("/api/insights/readiness", self.handle_pilot_readiness)
 
         app.router.add_get("/api/pvt", self.handle_list_pvt)
         app.router.add_post("/api/pvt", self.handle_create_pvt)
@@ -491,6 +493,10 @@ class AttuneApp:
     async def handle_study_overview(self, request: web.Request) -> web.Response:
         include_demo = request.query.get("include_demo", "true").lower() != "false"
         return web.json_response(compute_study_overview(self.db, include_demo=include_demo))
+
+    async def handle_pilot_readiness(self, request: web.Request) -> web.Response:
+        include_demo = request.query.get("include_demo", "true").lower() != "false"
+        return web.json_response(compute_pilot_readiness(self.db, include_demo=include_demo))
 
     async def handle_list_pvt(self, request: web.Request) -> web.Response:
         pid = request.query.get("participant_id")

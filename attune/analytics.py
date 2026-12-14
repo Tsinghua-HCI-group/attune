@@ -504,3 +504,103 @@ def compute_study_overview(db: AttuneDB, include_demo: bool = True) -> Dict[str,
         "cohort_variance_decomposition": compute_variance_decomposition(all_obs),
         "cohort": cohort,
     }
+
+
+def compute_pilot_readiness(db: AttuneDB, include_demo: bool = True) -> Dict[str, Any]:
+    """Evaluate PPTX Slide 7 Stage-1 (2 participants x 2 days) & full-pilot feasibility gates."""
+    participants = db.list_participants()
+    sessions = db.list_sessions(include_demo=include_demo, limit=10000)
+    checkins = db.list_checkins(include_demo=include_demo, limit=50000)
+    pvt_runs = db.list_pvt_runs(include_demo=include_demo, limit=10000)
+
+    sessions_by_pid: Dict[str, int] = {}
+    for s in sessions:
+        sessions_by_pid[s["participant_id"]] = sessions_by_pid.get(s["participant_id"], 0) + 1
+
+    active_pids = sorted(sessions_by_pid.keys())
+    active_p_rows = [p for p in participants if p["participant_id"] in sessions_by_pid]
+
+    stage1_ready_pids = [pid for pid, cnt in sessions_by_pid.items() if cnt >= 2]
+    morning_cnt = sum(1 for p in active_p_rows if p.get("chronotype") == "morning")
+    evening_cnt = sum(1 for p in active_p_rows if p.get("chronotype") == "evening")
+    consented_cnt = sum(1 for p in active_p_rows if p.get("eye_consent_granted"))
+    calibrated_cnt = sum(1 for p in active_p_rows if p.get("ear_baseline") is not None)
+
+    scheduled = [
+        c for c in checkins if str(c.get("trigger_type", "")).startswith("scheduled_") or c.get("trigger_type") == "random"
+    ]
+    sched_completed = [c for c in scheduled if c["status"] == "completed"]
+    primary_5m = [c for c in sched_completed if c.get("within_5min_primary") == 1]
+    valid_ratios = [float(c["pre_valid_ratio"]) for c in scheduled if c.get("pre_valid_ratio") is not None]
+    comp_secs = [float(c["completion_duration_sec"]) for c in checkins if c["status"] == "completed" and c.get("completion_duration_sec") is not None]
+    q1_rts = [float(c["q1_rt_ms"]) / 1000.0 for c in checkins if c.get("q1_rt_ms") is not None]
+    q2_rts = [float(c["q2_rt_ms"]) / 1000.0 for c in checkins if c.get("q2_rt_ms") is not None]
+    q3_rts = [float(c["q3_rt_ms"]) / 1000.0 for c in checkins if c.get("q3_rt_ms") is not None]
+
+    # Check record integrity (orphaned answering rows or unlinked session IDs)
+    session_ids = {s["session_id"] for s in sessions}
+    orphaned_answering = sum(1 for c in checkins if c["status"] == "answering")
+    unmatched_session = sum(1 for c in checkins if c["session_id"] not in session_ids)
+
+    mean_cam_pct = round(100.0 * float(np.mean(valid_ratios)), 1) if valid_ratios else None
+    median_comp_sec = round(float(np.median(comp_secs)), 1) if comp_secs else None
+    primary_5m_pct = round(100.0 * len(primary_5m) / len(sched_completed), 1) if sched_completed else None
+    pvt_coverage_pct = round(100.0 * len(pvt_runs) / len(sessions), 1) if sessions else None
+
+    gates = [
+        {
+            "id": "stage1_enrollment",
+            "title_en": "Stage-1 Enrollment (≥ 2 participants × ≥ 2 days)",
+            "title_zh": "第一阶段入组（≥ 2 名被试 × ≥ 2 天）",
+            "status": "pass" if len(stage1_ready_pids) >= 2 else ("warn" if len(active_pids) >= 1 else "pending"),
+            "detail": f"{len(stage1_ready_pids)} participant(s) with ≥2 sessions ({len(active_pids)} total active, {len(sessions)} sessions)",
+        },
+        {
+            "id": "chronotype_balance",
+            "title_en": "Chronotype Spread (Target ≥ 2 Morning, ≥ 2 Evening)",
+            "title_zh": "作息类型覆盖（目标 ≥ 2 早型、≥ 2 晚型）",
+            "status": "pass" if (morning_cnt >= 2 and evening_cnt >= 2) else ("warn" if (morning_cnt + evening_cnt) >= 1 else "pending"),
+            "detail": f"Morning: {morning_cnt} · Evening: {evening_cnt} · Intermediate: {len(active_p_rows) - morning_cnt - evening_cnt}",
+        },
+        {
+            "id": "consent_and_calibration",
+            "title_en": "Informed Consent & Personal EAR Calibration",
+            "title_zh": "本地隐私同意与个人 EAR 基线校准",
+            "status": "pass" if (active_p_rows and consented_cnt == len(active_p_rows) and calibrated_cnt == len(active_p_rows)) else ("warn" if consented_cnt > 0 else "pending"),
+            "detail": f"Consent: {consented_cnt}/{len(active_p_rows)} · Calibrated: {calibrated_cnt}/{len(active_p_rows)}",
+        },
+        {
+            "id": "camera_valid_coverage",
+            "title_en": "Pre-Prompt Camera Valid Coverage (Target ≥ 70%)",
+            "title_zh": "提示前摄像头有效帧覆盖率（目标 ≥ 70%）",
+            "status": "pass" if (mean_cam_pct is not None and mean_cam_pct >= 70.0) else ("warn" if mean_cam_pct is not None else "pending"),
+            "detail": f"Mean valid ratio: {mean_cam_pct}% across {len(valid_ratios)} scheduled windows" if mean_cam_pct is not None else "No scheduled camera windows recorded yet",
+        },
+        {
+            "id": "survey_burden_and_alignment",
+            "title_en": "Survey Burden (≤ 30s) & Primary ≤ 5-Min Alignment",
+            "title_zh": "作答负担（≤ 30s）与 5 分钟主窗对齐率",
+            "status": "pass" if (median_comp_sec is not None and median_comp_sec <= 30.0 and (primary_5m_pct is None or primary_5m_pct >= 75.0)) else ("warn" if median_comp_sec is not None else "pending"),
+            "detail": (
+                f"Median survey: {median_comp_sec}s · ≤5m primary: {primary_5m_pct if primary_5m_pct is not None else '—'}%"
+                + (f" · Item medians Q1/Q2/Q3: {round(float(np.median(q1_rts)),1) if q1_rts else '—'}s / {round(float(np.median(q2_rts)),1) if q2_rts else '—'}s / {round(float(np.median(q3_rts)),1) if q3_rts else '—'}s" if (q1_rts or q2_rts or q3_rts) else "")
+            )
+            if median_comp_sec is not None
+            else "No completed surveys yet",
+        },
+        {
+            "id": "record_integrity_and_pvt",
+            "title_en": "Record Matching & Daily PVT-B Coverage",
+            "title_zh": "数据记录对齐与每日 PVT-B 覆盖率",
+            "status": "pass" if (orphaned_answering == 0 and unmatched_session == 0 and (pvt_coverage_pct or 0) >= 60.0) else ("warn" if (orphaned_answering > 0 or unmatched_session > 0 or sessions) else "pending"),
+            "detail": f"Orphaned answering: {orphaned_answering} · Unmatched sessions: {unmatched_session} · PVT-B/session: {pvt_coverage_pct if pvt_coverage_pct is not None else '—'}%",
+        },
+    ]
+
+    passed_count = sum(1 for g in gates if g["status"] == "pass")
+    return {
+        "overall_status": "ready" if passed_count == len(gates) else ("in_progress" if passed_count > 0 else "not_started"),
+        "passed_gates": passed_count,
+        "total_gates": len(gates),
+        "gates": gates,
+    }

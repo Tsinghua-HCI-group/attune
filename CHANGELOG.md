@@ -2,6 +2,11 @@
 
 All notable iterations and audit improvements to **Attune** are documented here.
 
+## [0.8.0] - 2026-12-14 (Audit Round 7: Staged Enrollment Pilot Readiness Gates & PVT-B Summary Card)
+### Added
+- **Staged Enrollment Pilot Readiness Engine** (`compute_pilot_readiness()` in `attune/analytics.py`, `GET /api/insights/readiness`, and checklist card in `static/js/dashboard.js`): evaluates all 6 PPTX Slide-7 Stage-1 feasibility gates before scaling from 2 to 6 participants (Stage-1 ≥2 participants × ≥2 days, chronotype spread ≥2 morning & ≥2 evening, informed consent & personal EAR calibration coverage, ≥70% pre-prompt camera valid ratio, ≤30s survey burden + ≤5-min primary alignment + per-item Q1/Q2/Q3 medians, and zero orphaned/unmatched records + daily PVT-B coverage).
+- **PVT-B Post-Run Summary Banner** (`static/js/pvt.js`): immediately displays Median RT, reciprocal speed (`1/RT`), fastest/slowest 10%, lapses (`>= 355 ms`), and false starts (`< 100 ms`) right after completing a PVT-B session.
+
 ## [0.7.0] - 2026-12-14 (Audit Round 6: Multi-Participant Isolation, AI Agent Stage & UI State Stability)
 ### Added
 - **AI Collaboration Agent Stage Selector** (`static/js/widget.js`, `static/css/widget.css`): displays a clean inline `Agent Stage` selector (`Solo / Prompting / Waiting for AI agent / Reviewing AI output`) whenever `AI Collaboration` is active or an agent stage is set (Questionnaire PDF pp.2–3).

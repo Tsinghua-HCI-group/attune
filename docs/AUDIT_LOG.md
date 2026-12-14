@@ -95,3 +95,14 @@ This document records systematic engineering, psychometric, privacy, vision-pipe
 ### Changes & Verification
 - Added `active_participant_id` locking across `SessionManager` & calibration completion; resolved `"answering"` rows on `end_session()`; paused `live_preview` on scheduled prompts; preserved Settings accordion & bookmark input focus; routed `C` shortcut through `onStartCalibration`; added inline `Agent Stage` selector and `Work Context & Breakpoint Event Stream` panel.
 - **Result**: `pytest -v` -> **22 passed**, 0 warnings (added `test_multi_participant_switch_never_contaminates_active_session` & `test_scheduled_prompt_overrides_live_preview_per_slide9`).
+
+---
+
+## Round 7 Audit (`v0.8.0`) — Staged Enrollment Pilot Readiness Gates & PVT-B Immediate Feedback
+### Findings Identified
+1. **No Automated Stage-1 Feasibility Gate Check (PPTX Slide 7)**: The pilot study plan explicitly requires verifying the first 2 participants across 2 days (timing, camera valid data, survey burden, chronotype spread, record matching) before enrolling participants 3–6; previously researchers had to inspect raw tables manually.
+2. **PVT-B Immediate Post-Run Feedback Missing**: After finishing a 3-min PVT-B (or 30s Demo), only a fleeting toast appeared while the arena reset without a structured summary of Median RT, `1/RT`, fastest/slowest 10%, lapses, and false starts.
+
+### Changes & Verification
+- Added `compute_pilot_readiness()`, `GET /api/insights/readiness`, Staged Enrollment Readiness Checklist UI card (6 gates with `PASS / CHECK / PENDING` status), and immediate post-run PVT-B KPI summary cards.
+- **Result**: `pytest -v` -> **22 passed**, 0 warnings (verified empty DB -> `0/6 not_started` and seeded 6-participant pilot DB -> `6/6 ready`).

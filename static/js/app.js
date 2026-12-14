@@ -14,7 +14,7 @@ import { renderSettingsCard } from "./settings.js";
 import { renderFocusWidget, updateFocusTimerOnly } from "./widget.js";
 
 const store = {
-  version: "0.7.0",
+  version: "0.8.0",
   settings: {},
   activities: [],
   agentStages: [],
@@ -24,6 +24,7 @@ const store = {
   miniInsights: null,
   profile: null,
   studyOverview: null,
+  pilotReadiness: null,
   recentCheckins: [],
   recentContextEvents: [],
   pvtRuns: [],
@@ -250,6 +251,7 @@ const pvtCtrl = new PvtController(els.panelPvt, {
     try {
       const res = await api.createPvtRun(payload);
       const r = res.pvt_run;
+      pvtCtrl.setLastSummary(r);
       showToast(`PVT-B saved · Median RT ${r.median_rt_ms ?? "—"} ms · Lapses ${r.lapses_355ms}`);
       await refreshAnalytics();
     } catch (err) {
@@ -348,10 +350,11 @@ async function handleClearDemo() {
 
 async function refreshAnalytics() {
   const pid = store.settings.participant_id || "P01";
-  const [mini, prof, overview, checkinsRes, eventsRes, pvtRes] = await Promise.all([
+  const [mini, prof, overview, readiness, checkinsRes, eventsRes, pvtRes] = await Promise.all([
     api.getMiniInsights(pid),
     api.getPersonalProfile(pid),
     api.getStudyOverview(),
+    api.getPilotReadiness(),
     api.listCheckins(pid),
     api.listContextEvents(pid),
     api.listPvtRuns(pid),
@@ -359,6 +362,7 @@ async function refreshAnalytics() {
   store.miniInsights = mini;
   store.profile = prof;
   store.studyOverview = overview;
+  store.pilotReadiness = readiness;
   store.recentCheckins = checkinsRes.checkins || [];
   store.recentContextEvents = eventsRes.events || [];
   store.pvtRuns = pvtRes.pvt_runs || [];
@@ -509,6 +513,7 @@ function renderWorkspacePanels() {
   renderStudyPanel(els.panelStudy, {
     profile: store.profile,
     studyOverview: store.studyOverview,
+    pilotReadiness: store.pilotReadiness,
     recentCheckins: store.recentCheckins,
     recentContextEvents: store.recentContextEvents,
     settings: store.settings,

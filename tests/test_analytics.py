@@ -9,6 +9,7 @@ from pathlib import Path
 from attune.analytics import (
     compute_mini_insights,
     compute_personal_fatigue_profile,
+    compute_pilot_readiness,
     compute_study_overview,
 )
 from attune.db import AttuneDB
@@ -21,6 +22,10 @@ def test_timetable_insufficient_data_guard(tmp_path: Path) -> None:
         prof = compute_personal_fatigue_profile(db, "P01")
         assert all(b["coverage"] == "insufficient" for b in prof["timetable"])
         assert all(b["suggestion_key"] == "insufficient_data" for b in prof["timetable"])
+
+        readiness = compute_pilot_readiness(db)
+        assert readiness["overall_status"] == "not_started"
+        assert readiness["passed_gates"] == 0
     finally:
         db.close()
 
@@ -68,6 +73,10 @@ def test_seeded_pilot_analytics_and_cli_export(tmp_path: Path) -> None:
         assert chrono_map["P02"] == "morning"
         assert chrono_map["P04"] == "evening"
         assert chrono_map["P06"] == "evening"
+
+        readiness = compute_pilot_readiness(db)
+        assert readiness["overall_status"] == "ready"
+        assert readiness["passed_gates"] == readiness["total_gates"] == 6
     finally:
         db.close()
 
