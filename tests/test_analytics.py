@@ -1,0 +1,81 @@
+"""Tests for Personal Fatigue Profile, Timetable coverage guards, associations, and pilot demo seed."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+from attune.analytics import (
+    compute_mini_insights,
+    compute_personal_fatigue_profile,
+    compute_study_overview,
+)
+from attune.db import AttuneDB
+from attune.demo_seed import seed_pilot_demo_data
+
+
+def test_timetable_insufficient_data_guard(tmp_path: Path) -> None:
+    db = AttuneDB(tmp_path / "empty.db")
+    try:
+        prof = compute_personal_fatigue_profile(db, "P01")
+        assert all(b["coverage"] == "insufficient" for b in prof["timetable"])
+        assert all(b["suggestion_key"] == "insufficient_data" for b in prof["timetable"])
+    finally:
+        db.close()
+
+
+def test_seeded_pilot_analytics_and_cli_export(tmp_path: Path) -> None:
+    db_path = tmp_path / "pilot.db"
+    db = AttuneDB(db_path)
+    try:
+        summary = seed_pilot_demo_data(db)
+        assert summary["participants"] == 6
+        assert summary["sessions"] == 36
+        assert summary["pvt_runs"] == 36
+
+        mini = compute_mini_insights(db, "P01")
+        assert mini["completed_checkins"] >= 10
+        assert mini["total_focus_sec"] > 6 * 6000
+
+        prof = compute_personal_fatigue_profile(db, "P01")
+        assert prof["feasibility"]["sessions_recorded"] == 6
+        assert prof["feasibility"]["scheduled_prompts"] == 18
+        assert prof["feasibility"]["usable_multimodal_obs"] >= 8
+
+        # P01 has a rising fatigue slope -> 0-25 min should be lower than 95-120 min
+        band_map = {b["band"]: b for b in prof["timetable"]}
+        assert band_map["0–25 min"]["fatigue_mean"] < band_map["95–120 min"]["fatigue_mean"]
+        assert band_map["0–25 min"]["coverage"] in ("preliminary", "emerging")
+
+        overview = compute_study_overview(db)
+        assert overview["participant_count"] == 6
+        assert overview["total_sessions"] == 36
+        chrono_map = {c["participant_id"]: c["chronotype"] for c in overview["cohort"]}
+        assert chrono_map["P01"] == "morning"
+        assert chrono_map["P02"] == "morning"
+        assert chrono_map["P04"] == "evening"
+        assert chrono_map["P06"] == "evening"
+    finally:
+        db.close()
+
+    # Verify CLI research export script generates CSVs + JSON + matplotlib cohort PNG
+    out_dir = tmp_path / "exports"
+    script_path = Path(__file__).resolve().parent.parent / "scripts" / "export_study_report.py"
+    proc = subprocess.run(
+        [sys.executable, str(script_path), "--db", str(db_path), "--out", str(out_dir)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "Exported study CSVs" in proc.stdout
+    for fname in (
+        "attune_checkins.csv",
+        "attune_sessions.csv",
+        "attune_eye_samples.csv",
+        "attune_pvt_runs.csv",
+        "attune_study_overview.json",
+        "cohort_fatigue_profile.png",
+    ):
+        p = out_dir / fname
+        assert p.exists() and p.stat().st_size > 0

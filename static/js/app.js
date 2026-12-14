@@ -1,0 +1,541 @@
+/**
+ * Attune Main Application Controller
+ * Wires Focus Widget (01), Micro Check-ins (02-04), Mini Insights (05), Settings (06),
+ * Personal Fatigue Timetable, Live Camera HUD, Daily PVT-B, and Pilot Study Dashboard.
+ */
+
+import { AttuneSocket, api } from "./api.js";
+import { CameraHudController } from "./camera.js";
+import { CheckinFlowController } from "./checkin.js";
+import { renderStudyPanel, renderTimetablePanel } from "./dashboard.js";
+import { renderMiniInsightsCard } from "./insights.js";
+import { PvtController } from "./pvt.js";
+import { renderSettingsCard } from "./settings.js";
+import { renderFocusWidget, updateFocusTimerOnly } from "./widget.js";
+
+const store = {
+  settings: {},
+  activities: [],
+  presets: {},
+  participants: [],
+  state: {},
+  miniInsights: null,
+  profile: null,
+  studyOverview: null,
+  recentCheckins: [],
+  pvtRuns: [],
+  activeWidgetView: "focus", // focus | checkin | insights | settings
+  activeStudioTab: "timetable", // timetable | camera | pvt | study
+  compactMode: new URLSearchParams(location.search).get("mode") === "widget",
+};
+
+const els = {
+  widgetCard: document.getElementById("widget-card"),
+  viewFocus: document.getElementById("view-focus"),
+  viewCheckin: document.getElementById("view-checkin"),
+  viewInsights: document.getElementById("view-insights"),
+  viewSettings: document.getElementById("view-settings"),
+  panelTimetable: document.getElementById("panel-timetable"),
+  panelCamera: document.getElementById("panel-camera"),
+  panelPvt: document.getElementById("panel-pvt"),
+  panelStudy: document.getElementById("panel-study"),
+  participantSelect: document.getElementById("topbar-participant-select"),
+  wsConnDot: document.getElementById("ws-conn-dot"),
+  toastContainer: document.getElementById("toast-container"),
+};
+
+function showToast(msg) {
+  const div = document.createElement("div");
+  div.className = "toast";
+  div.textContent = msg;
+  els.toastContainer.appendChild(div);
+  setTimeout(() => div.remove(), 3400);
+}
+
+// Controllers
+let socket = null;
+
+const checkinCtrl = new CheckinFlowController(els.viewCheckin, {
+  onStartAnswering: async (id) => {
+    try {
+      await api.startAnswering(id);
+    } catch {
+      /* ignore */
+    }
+  },
+  onSubmit: async (id, payload) => {
+    try {
+      const res = await api.submitCheckin(id, payload);
+      store.state = res.state;
+      setWidgetView("focus");
+      showToast(payload.status === "skipped" ? "Check-in skipped" : "Check-in saved locally");
+      await refreshAnalytics();
+      renderAllWidget();
+    } catch (err) {
+      showToast(`Error: ${err.message}`);
+    }
+  },
+  onSnooze: async (id) => {
+    try {
+      const res = await api.snoozeCheckin(id, 300);
+      store.state = res.state;
+      setWidgetView("focus");
+      showToast("Snoozed for 5 minutes");
+      renderAllWidget();
+    } catch (err) {
+      showToast(`Error: ${err.message}`);
+    }
+  },
+});
+
+const cameraCtrl = new CameraHudController(els.panelCamera, {
+  onFrameCaptured: (dataUrl) => {
+    const sent = socket && socket.send({ type: "camera_frame", image: dataUrl });
+    if (!sent) {
+      api.sendCameraFrame(dataUrl).then((tel) => cameraCtrl.onTelemetry(tel)).catch(() => {});
+    }
+  },
+  onTogglePreview: async (enabled) => {
+    try {
+      store.state = await api.setCameraPreview(enabled);
+      cameraCtrl.syncStream(store.state, store.settings);
+      cameraCtrl.render();
+      renderAllWidget();
+    } catch (err) {
+      showToast(err.message);
+    }
+  },
+  onSwitchCameraSource: async (source) => {
+    await handleUpdateSettings({ camera_source: source });
+    showToast(`Camera source: ${source}`);
+  },
+  onStartCalibration: async () => {
+    try {
+      if (!store.state.camera_active) {
+        store.state = await api.setCameraPreview(true);
+        cameraCtrl.syncStream(store.state, store.settings);
+      }
+      await api.startCalibration(3.0);
+      showToast("Look comfortably at screen for 3s to calibrate open-eye EAR baseline…");
+    } catch (err) {
+      showToast(err.message);
+    }
+  },
+});
+
+const pvtCtrl = new PvtController(els.panelPvt, {
+  onComplete: async (payload) => {
+    try {
+      const res = await api.createPvtRun(payload);
+      const r = res.pvt_run;
+      showToast(`PVT-B saved · Median RT ${r.median_rt_ms ?? "—"} ms · Lapses ${r.lapses_355ms}`);
+      await refreshAnalytics();
+    } catch (err) {
+      showToast(`PVT save error: ${err.message}`);
+    }
+  },
+});
+
+// View & Mode Management
+function applyBodyMode() {
+  document.body.classList.toggle("mode-widget", store.compactMode);
+  document.body.classList.toggle("mode-studio", !store.compactMode);
+  const modeBtn = document.getElementById("btn-mode-toggle");
+  if (modeBtn) {
+    modeBtn.textContent = store.compactMode ? "Full Studio" : "Widget Mode";
+  }
+}
+
+function setWidgetView(view) {
+  store.activeWidgetView = view;
+  const map = {
+    focus: els.viewFocus,
+    checkin: els.viewCheckin,
+    insights: els.viewInsights,
+    settings: els.viewSettings,
+  };
+  Object.entries(map).forEach(([k, el]) => {
+    el.classList.toggle("active", k === view);
+  });
+  els.widgetCard.classList.toggle("prompt-attention-ring", view === "checkin");
+
+  document.querySelectorAll(".nav-pill").forEach((pill) => {
+    pill.classList.toggle("active", pill.dataset.widgetView === view);
+  });
+}
+
+function setStudioTab(tab) {
+  store.activeStudioTab = tab;
+  if (store.compactMode) {
+    store.compactMode = false;
+    applyBodyMode();
+  }
+  const map = {
+    timetable: els.panelTimetable,
+    camera: els.panelCamera,
+    pvt: els.panelPvt,
+    study: els.panelStudy,
+  };
+  Object.entries(map).forEach(([k, el]) => el.classList.toggle("active", k === tab));
+  document.querySelectorAll(".studio-tab").forEach((btn) => {
+    const active = btn.dataset.tab === tab;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", String(active));
+  });
+  if (tab === "camera") cameraCtrl.render();
+  if (tab === "pvt") pvtCtrl.render();
+}
+
+// Actions
+async function handleUpdateSettings(patch) {
+  try {
+    store.settings = await api.updateSettings(patch);
+    const boot = await api.bootstrap();
+    store.participants = boot.participants;
+    store.state = boot.state;
+    populateParticipantSelect();
+    cameraCtrl.syncStream(store.state, store.settings);
+    await refreshAnalytics();
+    renderAll();
+  } catch (err) {
+    showToast(`Settings error: ${err.message}`);
+  }
+}
+
+async function handleSeedDemo() {
+  try {
+    const res = await api.seedDemo();
+    showToast(`Seeded pilot demo: ${res.seeded.participants} participants, ${res.seeded.sessions} sessions`);
+    const boot = await api.bootstrap();
+    store.participants = boot.participants;
+    populateParticipantSelect();
+    await refreshAnalytics();
+    renderAll();
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function handleClearDemo() {
+  try {
+    await api.clearDemo();
+    showToast("Demo data cleared (real study rows preserved)");
+    await refreshAnalytics();
+    renderAll();
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function refreshAnalytics() {
+  const pid = store.settings.participant_id || "P01";
+  const [mini, prof, overview, checkinsRes, pvtRes] = await Promise.all([
+    api.getMiniInsights(pid),
+    api.getPersonalProfile(pid),
+    api.getStudyOverview(),
+    api.listCheckins(pid),
+    api.listPvtRuns(pid),
+  ]);
+  store.miniInsights = mini;
+  store.profile = prof;
+  store.studyOverview = overview;
+  store.recentCheckins = checkinsRes.checkins || [];
+  store.pvtRuns = pvtRes.pvt_runs || [];
+  pvtCtrl.setHistory(store.pvtRuns);
+  renderWorkspacePanels();
+  renderMiniInsightsCard(els.viewInsights, getWidgetCtx());
+}
+
+function getWidgetCtx() {
+  return {
+    state: store.state,
+    settings: store.settings,
+    activities: store.activities,
+    presets: store.presets,
+    miniInsights: store.miniInsights,
+    callbacks: {
+      onActivityChange: async (activity) => {
+        store.state = await api.setActivity(activity);
+        renderAllWidget();
+      },
+      onStartSession: async () => {
+        store.state = await api.startSession({ activity: store.state.activity || "research_writing" });
+        cameraCtrl.syncStream(store.state, store.settings);
+        syncActiveCheckinUI();
+        renderAllWidget();
+        showToast("Work session started");
+      },
+      onPauseSession: async () => {
+        store.state = await api.pauseSession();
+        cameraCtrl.syncStream(store.state, store.settings);
+        renderAllWidget();
+      },
+      onResumeSession: async () => {
+        store.state = await api.resumeSession();
+        cameraCtrl.syncStream(store.state, store.settings);
+        renderAllWidget();
+      },
+      onEndSession: async () => {
+        store.state = await api.endSession(true);
+        cameraCtrl.syncStream(store.state, store.settings);
+        syncActiveCheckinUI();
+        await refreshAnalytics();
+        renderAllWidget();
+        showToast("Session ended & saved");
+      },
+      onManualCheckin: async () => {
+        try {
+          const res = await api.triggerManualCheckin({ trigger_type: "self_initiated" });
+          if (res.checkin) {
+            store.state.active_checkin = res.checkin;
+            syncActiveCheckinUI();
+          }
+        } catch (err) {
+          showToast(err.message);
+        }
+      },
+      onOpenCameraHud: () => {
+        setStudioTab("camera");
+      },
+      onSwitchWidgetView: (v) => setWidgetView(v),
+      onOpenFullTimetable: () => setStudioTab("timetable"),
+      onToggleCompactMode: () => {
+        store.compactMode = !store.compactMode;
+        applyBodyMode();
+      },
+      onUpdateSettings: handleUpdateSettings,
+    },
+  };
+}
+
+function syncActiveCheckinUI() {
+  const active = store.state.active_checkin;
+  if (active && ["pending", "answering"].includes(active.status)) {
+    checkinCtrl.load(active, store.settings);
+    setWidgetView("checkin");
+  } else if (store.activeWidgetView === "checkin") {
+    checkinCtrl.load(null, store.settings);
+    setWidgetView("focus");
+  }
+}
+
+function renderAllWidget() {
+  const ctx = getWidgetCtx();
+  renderFocusWidget(els.viewFocus, ctx);
+  renderMiniInsightsCard(els.viewInsights, ctx);
+  renderSettingsCard(els.viewSettings, ctx);
+}
+
+function renderWorkspacePanels() {
+  renderTimetablePanel(els.panelTimetable, {
+    profile: store.profile,
+    settings: store.settings,
+    activities: store.activities,
+    callbacks: { onSeedDemo: handleSeedDemo },
+  });
+  cameraCtrl.render();
+  renderStudyPanel(els.panelStudy, {
+    profile: store.profile,
+    studyOverview: store.studyOverview,
+    recentCheckins: store.recentCheckins,
+    settings: store.settings,
+    callbacks: {
+      onSeedDemo: handleSeedDemo,
+      onClearDemo: handleClearDemo,
+      onTriggerReverseFeedback: async () => {
+        if (!store.state.active_session_id) {
+          showToast("Start a work session first to test Reverse Feedback");
+          return;
+        }
+        const res = await api.triggerManualCheckin({
+          trigger_type: "reverse_feedback",
+          reverse_feedback: true,
+        });
+        if (res.checkin) {
+          store.state.active_checkin = res.checkin;
+          syncActiveCheckinUI();
+        }
+      },
+    },
+  });
+}
+
+function renderAll() {
+  applyBodyMode();
+  renderAllWidget();
+  renderWorkspacePanels();
+  syncActiveCheckinUI();
+}
+
+function populateParticipantSelect() {
+  const cur = store.settings.participant_id || "P01";
+  const ids = new Set((store.participants || []).map((p) => p.participant_id));
+  ids.add(cur);
+  els.participantSelect.innerHTML = Array.from(ids)
+    .sort()
+    .map((id) => `<option value="${id}" ${id === cur ? "selected" : ""}>${id}</option>`)
+    .join("");
+}
+
+// Privacy-safe passive work context monitor (event cadence & tab visibility ONLY — never captures keys or screen)
+function initPassiveContextTracker() {
+  let keyEventsInWindow = 0;
+  let pointerMovesInWindow = 0;
+
+  window.addEventListener("keydown", () => {
+    keyEventsInWindow += 1;
+  });
+  window.addEventListener("pointerdown", () => {
+    pointerMovesInWindow += 1;
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (!store.state.active_session_id || !store.settings.work_context_enabled) return;
+    api
+      .postContextEvent(document.hidden ? "window_blur" : "window_focus", { hidden: document.hidden }, false)
+      .catch(() => {});
+  });
+
+  setInterval(() => {
+    if (!store.state.active_session_id || store.state.status !== "running" || !store.settings.work_context_enabled) {
+      keyEventsInWindow = 0;
+      pointerMovesInWindow = 0;
+      return;
+    }
+    const payload = { key_events_60s: keyEventsInWindow, click_events_60s: pointerMovesInWindow };
+    keyEventsInWindow = 0;
+    pointerMovesInWindow = 0;
+    api.postContextEvent("input_cadence", payload, false).catch(() => {});
+  }, 60000);
+}
+
+function bindGlobalEvents() {
+  document.querySelectorAll(".studio-tab").forEach((btn) => {
+    btn.addEventListener("click", () => setStudioTab(btn.dataset.tab));
+  });
+
+  document.querySelectorAll(".nav-pill").forEach((pill) => {
+    pill.addEventListener("click", () => setWidgetView(pill.dataset.widgetView));
+  });
+
+  els.participantSelect.addEventListener("change", (e) => {
+    handleUpdateSettings({ participant_id: e.target.value });
+  });
+
+  document.getElementById("btn-lang-toggle").addEventListener("click", () => {
+    const order = ["bilingual", "en", "zh"];
+    const next = order[(order.indexOf(store.settings.language || "bilingual") + 1) % order.length];
+    handleUpdateSettings({ language: next });
+    showToast(`Language: ${next}`);
+  });
+
+  document.getElementById("btn-mode-toggle").addEventListener("click", () => {
+    store.compactMode = !store.compactMode;
+    applyBodyMode();
+  });
+
+  document.getElementById("btn-back-studio").addEventListener("click", () => {
+    store.compactMode = false;
+    applyBodyMode();
+  });
+
+  document.getElementById("btn-agent-waiting").addEventListener("click", async () => {
+    try {
+      const res = await api.postContextEvent("agent_waiting", { source: "quick_button" }, true);
+      if (res.triggered_checkin) {
+        store.state.active_checkin = res.triggered_checkin;
+        syncActiveCheckinUI();
+        showToast("Agent waiting logged — quick check-in opened");
+      } else {
+        showToast("Agent waiting context event logged");
+      }
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  window.addEventListener("keydown", (e) => {
+    if (store.activeStudioTab === "pvt" && pvtCtrl.running) {
+      pvtCtrl.handleKeydown(e);
+      return;
+    }
+    if (store.activeWidgetView === "checkin") {
+      checkinCtrl.handleKeydown(e);
+      return;
+    }
+    if (
+      store.activeStudioTab === "camera" &&
+      (e.key === "c" || e.key === "C") &&
+      !["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName)
+    ) {
+      api.startCalibration(3.0).then(() => showToast("Recalibrating EAR baseline (3s)…")).catch(() => {});
+    }
+  });
+}
+
+async function init() {
+  bindGlobalEvents();
+  initPassiveContextTracker();
+
+  const boot = await api.bootstrap();
+  store.settings = boot.settings;
+  store.activities = boot.activities;
+  store.presets = boot.sampling_presets;
+  store.participants = boot.participants;
+  store.state = boot.state;
+  store.miniInsights = boot.mini_insights;
+
+  populateParticipantSelect();
+  cameraCtrl.syncStream(store.state, store.settings);
+  await refreshAnalytics();
+  renderAll();
+
+  socket = new AttuneSocket(
+    (msg) => {
+      if (msg.type === "tick" || msg.type === "state" || msg.type === "session_updated") {
+        const prevPhase = store.state.camera_phase;
+        const prevStatus = store.state.status;
+        const prevCheckinId = store.state.active_checkin?.checkin_id;
+        store.state = msg.data;
+        if (store.state.telemetry) {
+          cameraCtrl.onTelemetry(store.state.telemetry);
+        }
+        cameraCtrl.syncStream(store.state, store.settings);
+
+        if (msg.type === "tick" && prevStatus === store.state.status && prevCheckinId === store.state.active_checkin?.checkin_id) {
+          updateFocusTimerOnly(els.viewFocus, store.state, store.settings);
+          if (prevPhase !== store.state.camera_phase && store.activeStudioTab === "camera") {
+            cameraCtrl.render();
+          }
+        } else {
+          renderAllWidget();
+          syncActiveCheckinUI();
+        }
+      } else if (msg.type === "telemetry") {
+        cameraCtrl.onTelemetry(msg.data);
+      } else if (msg.type === "checkin_prompt") {
+        store.state.active_checkin = msg.data;
+        syncActiveCheckinUI();
+        showToast("Quick cognitive check-in ready");
+      } else if (msg.type === "checkin_expired") {
+        store.state.active_checkin = null;
+        syncActiveCheckinUI();
+        refreshAnalytics();
+        showToast("Previous check-in expired after 15 min (logged without imputation)");
+      } else if (msg.type === "settings_updated") {
+        store.settings = msg.data;
+        cameraCtrl.syncStream(store.state, store.settings);
+        renderAllWidget();
+      }
+    },
+    (online) => {
+      els.wsConnDot.className = `conn-dot ${online ? "online" : "offline"}`;
+    }
+  );
+  socket.connect();
+}
+
+init().catch((err) => {
+  console.error("Attune boot failed:", err);
+  showToast(`Failed to connect to local Attune server: ${err.message}`);
+});

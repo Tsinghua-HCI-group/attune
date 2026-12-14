@@ -1,0 +1,12 @@
+# Core runtime (all standard & lightweight, local-only)
+aiohttp>=3.9.0
+numpy>=1.24.0
+scipy>=1.10.0
+opencv-python>=4.7.0
+matplotlib>=3.7.0
+
+# Optional: upgraded 468-point facial landmark EAR precision (falls back gracefully to OpenCV Haar if absent)
+# mediapipe>=0.10.14
+
+# Testing
+pytest>=8.0.0

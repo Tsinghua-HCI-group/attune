@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Attune. — Low-Burden Cognitive Fatigue &amp; Session Study</title>
+  <link rel="stylesheet" href="/static/css/tokens.css" />
+  <link rel="stylesheet" href="/static/css/widget.css" />
+  <link rel="stylesheet" href="/static/css/workspace.css" />
+</head>
+<body class="mode-studio">
+  <!-- Top Studio Header (hidden in ?mode=widget compact desktop window) -->
+  <header class="studio-topbar" id="studio-topbar">
+    <div class="studio-brand">
+      <span class="attune-logo-mark" aria-hidden="true">
+        <svg viewBox="0 0 32 32" fill="none">
+          <rect width="32" height="32" rx="8" fill="#1249FF" />
+          <path d="M5.5 22.5 C9.5 22.5, 11.8 9.5, 16 9.5 C20.2 9.5, 22.5 22.5, 26.5 22.5"
+                stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" fill="none" />
+        </svg>
+      </span>
+      <span class="studio-wordmark">Attune.</span>
+      <span class="studio-pill" id="topbar-study-badge">Work Session Study · v0.1</span>
+    </div>
+
+    <nav class="studio-tabs" id="studio-tabs" role="tablist">
+      <button class="studio-tab active" data-tab="timetable" role="tab" aria-selected="true" id="tab-btn-timetable">
+        Personal Timetable
+      </button>
+      <button class="studio-tab" data-tab="camera" role="tab" aria-selected="false" id="tab-btn-camera">
+        Eye Signals HUD
+      </button>
+      <button class="studio-tab" data-tab="pvt" role="tab" aria-selected="false" id="tab-btn-pvt">
+        PVT-B (3 min)
+      </button>
+      <button class="studio-tab" data-tab="study" role="tab" aria-selected="false" id="tab-btn-study">
+        Pilot Study &amp; Export
+      </button>
+    </nav>
+
+    <div class="studio-actions">
+      <select class="compact-select" id="topbar-participant-select" title="Active Participant ID"></select>
+      <button class="ghost-btn" id="btn-lang-toggle" title="Switch Language">中 / EN</button>
+      <button class="ghost-btn" id="btn-mode-toggle" title="Compact Floating Widget Mode">Widget Mode</button>
+    </div>
+  </header>
+
+  <main class="app-shell" id="app-shell">
+    <!-- Left Column (or sole view in Widget Mode): Exact Attune Floating Card Stack -->
+    <section class="widget-column" id="widget-column" aria-label="Attune Floating Widget">
+      <div class="widget-card" id="widget-card">
+        <!-- View 01: Focus Widget -->
+        <div class="widget-view active" id="view-focus"></div>
+
+        <!-- View 02-04: Evidence-based Micro Check-in (Q1 / Q2 / Q3 / Optional Sleepiness / Reverse Feedback) -->
+        <div class="widget-view" id="view-checkin"></div>
+
+        <!-- View 05: Mini Insights -->
+        <div class="widget-view" id="view-insights"></div>
+
+        <!-- View 06: Settings -->
+        <div class="widget-view" id="view-settings"></div>
+      </div>
+
+      <!-- Subtle Widget View Switcher & Context Quick Strip -->
+      <div class="widget-subbar" id="widget-subbar">
+        <div class="widget-nav-pills">
+          <button class="nav-pill active" data-widget-view="focus" id="nav-pill-focus">Focus</button>
+          <button class="nav-pill" data-widget-view="insights" id="nav-pill-insights">Insights</button>
+          <button class="nav-pill" data-widget-view="settings" id="nav-pill-settings">Settings</button>
+        </div>
+        <div class="widget-quick-actions">
+          <button class="mini-action-btn" id="btn-agent-waiting" title="Log AI Agent Waiting / Natural Breakpoint">
+            Agent Wait
+          </button>
+          <button class="mini-action-btn" id="btn-back-studio" style="display:none;" title="Open Full Study Studio">
+            Studio &rarr;
+          </button>
+        </div>
+      </div>
+
+      <!-- Privacy & Connection Micro-footer -->
+      <div class="widget-privacy-note" id="widget-privacy-note">
+        <span class="conn-dot online" id="ws-conn-dot"></span>
+        <span id="privacy-note-text">Local-only processing · Raw video is never saved</span>
+      </div>
+    </section>
+
+    <!-- Right Column (hidden in ?mode=widget): Full Study Studio -->
+    <section class="workspace-column" id="workspace-column">
+      <!-- Tab 1: Personal Fatigue Profile & Timetable -->
+      <div class="workspace-panel active" id="panel-timetable"></div>
+
+      <!-- Tab 2: Live Camera & Eye Signals HUD (Slide 6 + Slide 9 sync timeline) -->
+      <div class="workspace-panel" id="panel-camera"></div>
+
+      <!-- Tab 3: Daily 3-Minute PVT-B -->
+      <div class="workspace-panel" id="panel-pvt"></div>
+
+      <!-- Tab 4: Pilot Study Feasibility, 6-Participant Cohort & Export -->
+      <div class="workspace-panel" id="panel-study"></div>
+    </section>
+  </main>
+
+  <!-- Hidden local video/canvas elements used for browser getUserMedia capture (never uploaded) -->
+  <video id="hidden-webcam-video" autoplay playsinline muted style="display:none;"></video>
+  <canvas id="hidden-webcam-canvas" width="320" height="240" style="display:none;"></canvas>
+
+  <!-- Toast notifications -->
+  <div class="toast-container" id="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="/static/js/app.js"></script>
+</body>
+</html>
