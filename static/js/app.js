@@ -303,6 +303,41 @@ function getWidgetCtx() {
         store.compactMode = !store.compactMode;
         applyBodyMode();
       },
+      onResumeSnoozed: async (cid) => {
+        if (!cid) return;
+        try {
+          const res = await api.resumeSnoozedCheckin(cid);
+          store.state = res.state;
+          syncActiveCheckinUI();
+          renderAllWidget();
+        } catch (err) {
+          showToast(err.message);
+        }
+      },
+      onSaveBookmark: async (text, reason) => {
+        try {
+          store.state = await api.updateResumeBookmark(text, reason);
+          renderAllWidget();
+          if (text && text.trim()) showToast("Return-to-task bookmark saved");
+        } catch (err) {
+          showToast(err.message);
+        }
+      },
+      onSetEyeConsent: async (granted, purge) => {
+        try {
+          const res = await api.setEyeConsent(granted, purge);
+          store.state = res.state;
+          cameraCtrl.syncStream(store.state, store.settings);
+          renderAll();
+          showToast(
+            granted
+              ? "Local eye sensing consent recorded"
+              : `Eye sensing consent revoked${res.participant?.purged_eye_samples ? ` (${res.participant.purged_eye_samples} samples purged)` : ""}`
+          );
+        } catch (err) {
+          showToast(err.message);
+        }
+      },
       onUpdateSettings: handleUpdateSettings,
     },
   };

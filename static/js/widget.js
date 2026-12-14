@@ -29,8 +29,48 @@ export function renderFocusWidget(container, ctx) {
       : `<span class="status-badge-inline">${lang === "zh" ? "准备开始" : "Ready to start"}</span>`;
 
   const snoozedTag = state.has_snoozed_checkin
-    ? `<span class="status-badge-inline paused">${lang === "zh" ? "已稍后提醒" : "Snoozed"}</span>`
+    ? `<button type="button" class="status-badge-inline paused clickable-pill" id="fw-btn-resume-snooze" title="Answer snoozed check-in now">${lang === "zh" ? "已稍后 · 点击作答" : "Snoozed · Answer now"}</button>`
     : "";
+
+  const breakBookmarkBox = isPaused
+    ? `
+      <div class="bookmark-card">
+        <div class="bookmark-header">
+          <span>${lang === "zh" ? "休息上下文备忘（可选）" : "Return-to-task bookmark (optional)"}</span>
+          <div class="bookmark-reasons">
+            <button type="button" class="reason-chip ${(state.last_pause_reason || "break") === "break" ? "active" : ""}" data-reason="break">${lang === "zh" ? "休息" : "Break"}</button>
+            <button type="button" class="reason-chip ${state.last_pause_reason === "meeting" ? "active" : ""}" data-reason="meeting">${lang === "zh" ? "会议/打断" : "Meeting"}</button>
+          </div>
+        </div>
+        <div class="bookmark-input-row">
+          <input type="text" id="fw-bookmark-input" maxlength="120"
+                 value="${escapeHtml(state.last_resume_bookmark || "")}"
+                 placeholder="${lang === "zh" ? "回来后第一步要做什么..." : "Next step when I return..."}" />
+          <button type="button" class="bookmark-save-btn" id="fw-bookmark-save">${lang === "zh" ? "保存" : "Save"}</button>
+        </div>
+      </div>
+    `
+    : isRunning && state.last_resume_bookmark
+      ? `
+      <div class="resume-anchor-bar">
+        <div class="resume-anchor-text">
+          <strong>${lang === "zh" ? "恢复提示：" : "Next step:"}</strong>
+          <span>${escapeHtml(state.last_resume_bookmark)}</span>
+        </div>
+        <button type="button" class="icon-btn" id="fw-bookmark-clear" title="${lang === "zh" ? "清除恢复提示" : "Dismiss"}">${ICONS.close}</button>
+      </div>
+    `
+      : "";
+
+  const consentStrip =
+    state.camera_enabled && !state.eye_consent_granted
+      ? `
+      <div class="consent-strip">
+        <span>${lang === "zh" ? "启用眼部特征需先确认本地隐私同意（不存视频）" : "Local eye sensing requires consent (zero raw video saved)"}</span>
+        <button type="button" class="consent-agree-btn" id="fw-btn-consent-agree">${lang === "zh" ? "同意开启" : "Agree"}</button>
+      </div>
+    `
+      : "";
 
   container.innerHTML = `
     <div class="card-header">
@@ -86,6 +126,9 @@ export function renderFocusWidget(container, ctx) {
       </button>
     </div>
 
+    ${breakBookmarkBox}
+    ${consentStrip}
+
     <div class="card-divider"></div>
 
     <div class="focus-footer">
@@ -134,6 +177,44 @@ export function renderFocusWidget(container, ctx) {
   container.querySelector("#fw-btn-minimize").addEventListener("click", () => {
     callbacks.onToggleCompactMode();
   });
+
+  const resumeSnoozeBtn = container.querySelector("#fw-btn-resume-snooze");
+  if (resumeSnoozeBtn) {
+    resumeSnoozeBtn.addEventListener("click", () => {
+      callbacks.onResumeSnoozed(state.snoozed_checkin_id);
+    });
+  }
+
+  const saveBookmarkBtn = container.querySelector("#fw-bookmark-save");
+  const bookmarkInput = container.querySelector("#fw-bookmark-input");
+  if (saveBookmarkBtn && bookmarkInput) {
+    const doSave = () => callbacks.onSaveBookmark(bookmarkInput.value, state.last_pause_reason || "break");
+    saveBookmarkBtn.addEventListener("click", doSave);
+    bookmarkInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") doSave();
+    });
+  }
+
+  container.querySelectorAll(".reason-chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const textVal = bookmarkInput ? bookmarkInput.value : state.last_resume_bookmark;
+      callbacks.onSaveBookmark(textVal || "", btn.dataset.reason);
+    });
+  });
+
+  const clearBookmarkBtn = container.querySelector("#fw-bookmark-clear");
+  if (clearBookmarkBtn) {
+    clearBookmarkBtn.addEventListener("click", () => {
+      callbacks.onSaveBookmark("", state.last_pause_reason);
+    });
+  }
+
+  const agreeConsentBtn = container.querySelector("#fw-btn-consent-agree");
+  if (agreeConsentBtn) {
+    agreeConsentBtn.addEventListener("click", () => {
+      callbacks.onSetEyeConsent(true, false);
+    });
+  }
 }
 
 export function updateFocusTimerOnly(container, state, settings) {
@@ -153,6 +234,9 @@ export function updateFocusTimerOnly(container, state, settings) {
 function getCameraBadge(state, lang) {
   if (!state.camera_enabled || state.camera_phase === "off") {
     return { dotClass: "", label: pickText(lang === "bilingual" ? "en" : lang, "Camera Off", "摄像头已关") };
+  }
+  if (state.camera_phase === "consent_required" || !state.eye_consent_granted) {
+    return { dotClass: "warmup", label: lang === "zh" ? "待确认隐私同意" : "Consent Needed" };
   }
   if (state.camera_phase === "reserve_60s") {
     return { dotClass: "warmup", label: lang === "zh" ? "眼部采样预热" : "Camera On · Warmup" };

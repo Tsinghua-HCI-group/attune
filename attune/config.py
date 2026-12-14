@@ -129,6 +129,8 @@ DEFAULT_SETTINGS: Dict = {
     "show_vas_numeric_badge": True,  # Research note: can hide numeric badge on 0-100 VAS if preferred
     "answer_camera_exploratory": True,  # Slide 9: optional exploratory camera window during survey reply
     "reverse_feedback_enabled": False,  # Proposal Slide 12 experimental agent reverse-feedback card
+    "desktop_notifications_enabled": True,  # Low-interruption browser desktop notification when prompt arrives
+    "gentle_chime_enabled": False,  # Optional soft WebAudio chime (off by default to minimize disruption)
     "ear_closure_ratio": 0.72,  # Closed threshold = baseline_ear * ratio (documented per Abe 2023)
     "ear_default_baseline": 0.31,  # Fallback open-eye baseline before personal calibration
     "perclos_exclude_short_blinks": False,  # Whether brief <150ms blinks are excluded from PERCLOS

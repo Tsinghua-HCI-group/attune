@@ -201,6 +201,127 @@
   color: #B45309;
 }
 
+.clickable-pill {
+  border: 1px solid rgba(180, 83, 9, 0.25);
+  cursor: pointer;
+}
+
+.clickable-pill:hover {
+  background: #FDE68A;
+}
+
+.bookmark-card {
+  background: #F8FAFC;
+  border: 1px solid var(--border-hairline);
+  border-radius: 14px;
+  padding: 10px 12px;
+  margin-bottom: 16px;
+}
+
+.bookmark-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-secondary);
+  margin-bottom: 7px;
+}
+
+.bookmark-reasons {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.reason-chip {
+  border: 1px solid var(--border-hairline);
+  background: #FFFFFF;
+  color: var(--ink-secondary);
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.reason-chip.active {
+  background: var(--brand-blue-soft);
+  border-color: var(--brand-blue);
+  color: var(--brand-blue);
+}
+
+.bookmark-input-row {
+  display: flex;
+  gap: 6px;
+}
+
+.bookmark-input-row input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--border-hairline);
+  border-radius: 9px;
+  padding: 6px 9px;
+  font-size: 12px;
+  background: #FFFFFF;
+}
+
+.bookmark-save-btn {
+  border: none;
+  background: var(--brand-blue);
+  color: #FFFFFF;
+  border-radius: 9px;
+  padding: 6px 11px;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.resume-anchor-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--brand-blue-soft);
+  border-left: 3px solid var(--brand-blue);
+  border-radius: 11px;
+  padding: 8px 10px;
+  margin-bottom: 14px;
+  font-size: 12px;
+  color: var(--ink-primary);
+}
+
+.resume-anchor-text {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+  line-height: 1.35;
+}
+
+.consent-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--status-amber-soft);
+  border: 1px solid rgba(245, 158, 11, 0.3);
+  border-radius: 12px;
+  padding: 8px 11px;
+  margin-bottom: 14px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: #92400E;
+}
+
+.consent-agree-btn {
+  border: none;
+  background: var(--brand-blue);
+  color: #FFFFFF;
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 11.5px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
 /* 3 Circular Action Buttons */
 .focus-controls {
   display: flex;

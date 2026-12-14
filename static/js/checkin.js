@@ -20,6 +20,8 @@ export class CheckinFlowController {
     this.steps = [];
     this.stepIndex = 0;
     this.startedNotified = false;
+    this.stepShownAtPerf = 0;
+    this.itemRtMs = { q1: null, q2: null, q3: null };
     this.draft = {};
   }
 
@@ -54,6 +56,8 @@ export class CheckinFlowController {
       }
     }
     this.stepIndex = 0;
+    this.stepShownAtPerf = performance.now();
+    this.itemRtMs = { q1: null, q2: null, q3: null };
     this.render();
   }
 
@@ -109,9 +113,18 @@ export class CheckinFlowController {
     return true;
   }
 
+  _recordStepRt() {
+    const step = this.steps[this.stepIndex];
+    if (step in this.itemRtMs && this.stepShownAtPerf > 0) {
+      this.itemRtMs[step] = Math.max(0, Math.round(performance.now() - this.stepShownAtPerf));
+    }
+  }
+
   _nextOrSubmit() {
+    this._recordStepRt();
     if (this.stepIndex < this.steps.length - 1) {
       this.stepIndex += 1;
+      this.stepShownAtPerf = performance.now();
       this.render();
     } else {
       this._submitAll("completed");
@@ -120,6 +133,7 @@ export class CheckinFlowController {
 
   _submitAll(status = "completed") {
     if (!this.checkin) return;
+    this._recordStepRt();
     const cid = this.checkin.checkin_id;
     const payload = {
       status,
@@ -132,6 +146,9 @@ export class CheckinFlowController {
       sleepiness_score: this.draft.sleepiness_score,
       sleepiness_status: this.draft.sleepiness_status,
       reverse_feedback_response: this.draft.reverse_feedback_response,
+      q1_rt_ms: this.itemRtMs.q1,
+      q2_rt_ms: this.itemRtMs.q2,
+      q3_rt_ms: this.itemRtMs.q3,
     };
     this.checkin = null;
     this.callbacks.onSubmit(cid, payload);

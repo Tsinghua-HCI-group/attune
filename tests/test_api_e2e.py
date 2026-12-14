@@ -26,7 +26,9 @@ async def _run_e2e(tmp_path: Path) -> None:
         assert boot["settings"]["participant_id"] == "P01"
         assert "pilot_3_window" in boot["sampling_presets"]
 
-        # 2. Switch camera to simulator & enable preview -> verify telemetry updates via WebSocket
+        # 2. Grant eye consent, switch camera to simulator & enable preview
+        r = await client.post("/api/consent/eye", json={"granted": True})
+        assert r.status == 200
         r = await client.patch(
             "/api/settings",
             json={"camera_source": "simulator", "sampling_strategy": "demo_fast", "q3_probability": 1.0},

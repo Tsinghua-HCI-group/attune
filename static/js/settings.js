@@ -129,6 +129,20 @@ export function renderSettingsCard(container, ctx) {
           <span>Experimental Reverse Feedback</span>
           <input type="checkbox" id="st-rf" ${settings.reverse_feedback_enabled ? "checked" : ""} />
         </div>
+        <div class="mini-setting-row">
+          <span>Desktop Prompt Notification</span>
+          <input type="checkbox" id="st-notify" ${settings.desktop_notifications_enabled !== false ? "checked" : ""} />
+        </div>
+        <div class="mini-setting-row">
+          <span>Gentle Chime (Optional)</span>
+          <input type="checkbox" id="st-chime" ${settings.gentle_chime_enabled ? "checked" : ""} />
+        </div>
+        <div class="mini-setting-row" style="padding-top:6px;border-top:1px solid var(--border-hairline);">
+          <span>Local Eye Sensing Consent</span>
+          <button type="button" class="mini-action-btn" id="st-btn-consent">
+            ${ctx.state && ctx.state.eye_consent_granted ? "Revoke &amp; Purge" : "Grant Consent"}
+          </button>
+        </div>
       </div>
     </details>
   `;
@@ -175,5 +189,18 @@ export function renderSettingsCard(container, ctx) {
   });
   container.querySelector("#st-rf").addEventListener("change", (e) => {
     patch({ reverse_feedback_enabled: e.target.checked });
+  });
+  container.querySelector("#st-notify").addEventListener("change", (e) => {
+    patch({ desktop_notifications_enabled: e.target.checked });
+    if (e.target.checked && "Notification" in window && Notification.permission === "default") {
+      Notification.requestPermission().catch(() => {});
+    }
+  });
+  container.querySelector("#st-chime").addEventListener("change", (e) => {
+    patch({ gentle_chime_enabled: e.target.checked });
+  });
+  container.querySelector("#st-btn-consent").addEventListener("click", () => {
+    const granted = Boolean(ctx.state && ctx.state.eye_consent_granted);
+    callbacks.onSetEyeConsent(!granted, granted);
   });
 }

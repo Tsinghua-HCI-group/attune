@@ -37,6 +37,7 @@ class AttuneDB:
             self._conn.execute("PRAGMA journal_mode=WAL;")
             self._conn.execute("PRAGMA foreign_keys=ON;")
             self._init_schema()
+            self._migrate_schema()
             self._ensure_default_settings()
 
     def close(self) -> None:
@@ -58,6 +59,8 @@ class AttuneDB:
                 ear_baseline REAL,
                 ear_closure_threshold REAL,
                 calibration_meta_json TEXT,
+                eye_consent_granted INTEGER NOT NULL DEFAULT 0,
+                eye_consent_at TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -76,6 +79,9 @@ class AttuneDB:
                 ended_ms INTEGER,
                 active_duration_sec REAL NOT NULL DEFAULT 0,
                 paused_duration_sec REAL NOT NULL DEFAULT 0,
+                breaks_count INTEGER NOT NULL DEFAULT 0,
+                last_resume_bookmark TEXT,
+                last_pause_reason TEXT,
                 scheduled_windows_json TEXT,
                 start_fatigue_anchor REAL,
                 end_fatigue_anchor REAL,
@@ -100,6 +106,11 @@ class AttuneDB:
                 elapsed_work_sec REAL NOT NULL DEFAULT 0,
                 response_latency_sec REAL,
                 completion_duration_sec REAL,
+                q1_rt_ms INTEGER,
+                q2_rt_ms INTEGER,
+                q3_rt_ms INTEGER,
+                snooze_count INTEGER NOT NULL DEFAULT 0,
+                last_snoozed_at TEXT,
                 within_5min_primary INTEGER, -- 1 / 0 / NULL
                 status TEXT NOT NULL DEFAULT 'pending', -- pending | answering | completed | skipped | expired | snoozed
                 activity_at_prompt TEXT,
@@ -205,6 +216,33 @@ class AttuneDB:
         )
         self._conn.commit()
 
+    def _migrate_schema(self) -> None:
+        """Idempotently add columns introduced in v0.2+ to pre-existing SQLite databases."""
+        migrations = {
+            "participants": [
+                ("eye_consent_granted", "INTEGER NOT NULL DEFAULT 0"),
+                ("eye_consent_at", "TEXT"),
+            ],
+            "sessions": [
+                ("breaks_count", "INTEGER NOT NULL DEFAULT 0"),
+                ("last_resume_bookmark", "TEXT"),
+                ("last_pause_reason", "TEXT"),
+            ],
+            "checkins": [
+                ("q1_rt_ms", "INTEGER"),
+                ("q2_rt_ms", "INTEGER"),
+                ("q3_rt_ms", "INTEGER"),
+                ("snooze_count", "INTEGER NOT NULL DEFAULT 0"),
+                ("last_snoozed_at", "TEXT"),
+            ],
+        }
+        for table, cols in migrations.items():
+            existing = {r["name"] for r in self._conn.execute(f"PRAGMA table_info({table})").fetchall()}
+            for col_name, col_def in cols:
+                if col_name not in existing:
+                    self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}")
+        self._conn.commit()
+
     def _ensure_default_settings(self) -> None:
         now = utc_now_iso()
         for k, v in DEFAULT_SETTINGS.items():
@@ -305,6 +343,41 @@ class AttuneDB:
                 ).fetchone()
             )
 
+    def get_participant(self, participant_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM participants WHERE participant_id = ?", (participant_id,)
+            ).fetchone()
+            return dict(row) if row else None
+
+    def set_participant_eye_consent(
+        self,
+        participant_id: str,
+        granted: bool,
+        purge_eye_samples: bool = False,
+    ) -> Dict[str, Any]:
+        """Record explicit informed consent (or revocation) for local eye-signal sensing (PDF p.3)."""
+        now = utc_now_iso()
+        with self._lock:
+            self.ensure_participant(participant_id)
+            self._conn.execute(
+                """
+                UPDATE participants
+                SET eye_consent_granted = ?, eye_consent_at = ?, updated_at = ?
+                WHERE participant_id = ?
+                """,
+                (1 if granted else 0, now if granted else None, now, participant_id),
+            )
+            purged = 0
+            if not granted and purge_eye_samples:
+                purged = self._conn.execute(
+                    "DELETE FROM eye_samples WHERE participant_id = ?", (participant_id,)
+                ).rowcount
+            self._conn.commit()
+            p = self.get_participant(participant_id) or {}
+            p["purged_eye_samples"] = purged
+            return p
+
     def list_participants(self) -> List[Dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute("SELECT * FROM participants ORDER BY participant_id").fetchall()
@@ -387,6 +460,9 @@ class AttuneDB:
             "ended_ms",
             "active_duration_sec",
             "paused_duration_sec",
+            "breaks_count",
+            "last_resume_bookmark",
+            "last_pause_reason",
             "scheduled_windows_json",
             "start_fatigue_anchor",
             "end_fatigue_anchor",
@@ -641,6 +717,9 @@ class AttuneDB:
             rf_resp = payload.get("reverse_feedback_response")
             activity = payload.get("activity_at_prompt", existing["activity_at_prompt"])
             agent_stage = payload.get("agent_stage", existing["agent_stage"])
+            q1_rt_ms = int(payload["q1_rt_ms"]) if payload.get("q1_rt_ms") is not None else existing.get("q1_rt_ms")
+            q2_rt_ms = int(payload["q2_rt_ms"]) if payload.get("q2_rt_ms") is not None else existing.get("q2_rt_ms")
+            q3_rt_ms = int(payload["q3_rt_ms"]) if payload.get("q3_rt_ms") is not None else existing.get("q3_rt_ms")
             ans_eye = answer_eye_summary or {}
 
             self._conn.execute(
@@ -649,6 +728,7 @@ class AttuneDB:
                 SET answer_started_at = ?, answer_started_ms = ?,
                     answered_at = ?, answered_ms = ?,
                     response_latency_sec = ?, completion_duration_sec = ?,
+                    q1_rt_ms = ?, q2_rt_ms = ?, q3_rt_ms = ?,
                     within_5min_primary = ?, status = ?,
                     activity_at_prompt = ?, agent_stage = ?,
                     attention_raw = ?, attention_status = ?,
@@ -668,6 +748,9 @@ class AttuneDB:
                     ts_ms,
                     round(latency, 2),
                     round(completion_dur, 2),
+                    q1_rt_ms,
+                    q2_rt_ms,
+                    q3_rt_ms,
                     within_5m if status == "completed" else 0,
                     status,
                     activity,
@@ -700,6 +783,35 @@ class AttuneDB:
                     (fat_vas, existing["session_id"]),
                 )
 
+            self._conn.commit()
+            return self.get_checkin(checkin_id)
+
+    def mark_checkin_snoozed(self, checkin_id: str, now_iso: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            existing = self.get_checkin(checkin_id)
+            if not existing:
+                return None
+            ts_iso = now_iso or utc_now_iso()
+            self._conn.execute(
+                """
+                UPDATE checkins
+                SET status = 'snoozed', snooze_count = COALESCE(snooze_count, 0) + 1, last_snoozed_at = ?
+                WHERE checkin_id = ?
+                """,
+                (ts_iso, checkin_id),
+            )
+            self._conn.commit()
+            return self.get_checkin(checkin_id)
+
+    def mark_checkin_pending(self, checkin_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            existing = self.get_checkin(checkin_id)
+            if not existing or existing["status"] != "snoozed":
+                return existing
+            self._conn.execute(
+                "UPDATE checkins SET status = 'pending' WHERE checkin_id = ?",
+                (checkin_id,),
+            )
             self._conn.commit()
             return self.get_checkin(checkin_id)
 

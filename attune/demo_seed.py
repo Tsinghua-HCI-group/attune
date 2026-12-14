@@ -41,6 +41,7 @@ def seed_pilot_demo_data(db: AttuneDB, seed: int = 2026) -> Dict[str, Any]:
     for prof in PARTICIPANT_PROFILES:
         pid = prof["id"]
         db.ensure_participant(pid, chronotype=prof["chronotype"])
+        db.set_participant_eye_consent(pid, granted=True)
         db.update_participant_calibration(
             pid,
             ear_baseline=prof["ear_base"],

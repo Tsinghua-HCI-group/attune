@@ -28,8 +28,12 @@ export const api = {
   bootstrap: () => apiRequest("/api/bootstrap"),
   updateSettings: (patch) => apiRequest("/api/settings", { method: "PATCH", body: patch }),
   startSession: (payload) => apiRequest("/api/session/start", { method: "POST", body: payload }),
-  pauseSession: () => apiRequest("/api/session/pause", { method: "POST" }),
+  pauseSession: (payload = {}) => apiRequest("/api/session/pause", { method: "POST", body: payload }),
   resumeSession: () => apiRequest("/api/session/resume", { method: "POST" }),
+  updateResumeBookmark: (resume_bookmark, reason) =>
+    apiRequest("/api/session/bookmark", { method: "PATCH", body: { resume_bookmark, reason } }),
+  setEyeConsent: (granted, purge_eye_samples = false) =>
+    apiRequest("/api/consent/eye", { method: "POST", body: { granted, purge_eye_samples } }),
   endSession: (create_end_anchor = true) =>
     apiRequest("/api/session/end", { method: "POST", body: { create_end_anchor } }),
   setActivity: (activity, agent_stage) =>
@@ -41,6 +45,8 @@ export const api = {
     apiRequest(`/api/checkins/${id}/submit`, { method: "POST", body: payload }),
   snoozeCheckin: (id, snooze_sec = 300) =>
     apiRequest(`/api/checkins/${id}/snooze`, { method: "POST", body: { snooze_sec } }),
+  resumeSnoozedCheckin: (id) =>
+    apiRequest(`/api/checkins/${id}/resume-snooze`, { method: "POST" }),
   postContextEvent: (event_type, payload = {}, allow_event_prompt = false) =>
     apiRequest("/api/events/context", {
       method: "POST",

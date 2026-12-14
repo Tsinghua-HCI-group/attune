@@ -53,7 +53,11 @@ class SessionManager:
         self.sampling_strategy: str = "pilot_3_window"
         self.active_elapsed_sec: float = 0.0
         self.paused_elapsed_sec: float = 0.0
+        self.breaks_count: int = 0
+        self.last_resume_bookmark: Optional[str] = None
+        self.last_pause_reason: Optional[str] = None
         self._last_tick_s: Optional[float] = None
+        self._last_db_flush_s: float = 0.0
 
         # Scheduled prompts: list of dicts {index, trigger_type, target_elapsed_sec, fired, window_label}
         self._schedule: List[Dict[str, Any]] = []
@@ -94,8 +98,12 @@ class SessionManager:
         self.sampling_strategy = ses["sampling_strategy"]
         self.active_elapsed_sec = float(ses["active_duration_sec"] or 0.0)
         self.paused_elapsed_sec = float(ses["paused_duration_sec"] or 0.0)
+        self.breaks_count = int(ses.get("breaks_count") or 0)
+        self.last_resume_bookmark = ses.get("last_resume_bookmark")
+        self.last_pause_reason = ses.get("last_pause_reason")
         self._schedule = ses.get("scheduled_windows") or []
         self._last_tick_s = self.clock()
+        self._last_db_flush_s = self.clock()
 
         # Restore any pending/answering check-in
         pending = [
@@ -142,6 +150,57 @@ class SessionManager:
                     }
                 )
         return items
+
+    def _extend_random_schedule_if_needed(self, preset: SamplingPreset) -> None:
+        """Keep extending random-interval checkpoints during long (>2.5h) work sessions."""
+        if preset.mode != "random_interval":
+            return
+        unfired = [i for i in self._schedule if not i["fired"]]
+        if len(unfired) >= 2:
+            return
+        cursor = max(
+            [self.active_elapsed_sec] + [float(i["target_elapsed_sec"]) for i in self._schedule]
+        )
+        lo, hi = preset.interval_range_sec
+        next_idx = len(self._schedule) + 1
+        for _ in range(3):
+            step = self.rng.randint(lo, hi)
+            cursor = max(cursor + step, preset.pre_prompt_total_sec)
+            self._schedule.append(
+                {
+                    "index": next_idx,
+                    "trigger_type": "random",
+                    "window_start_sec": max(0, int(cursor) - 180),
+                    "window_end_sec": int(cursor) + 180,
+                    "target_elapsed_sec": int(cursor),
+                    "fired": False,
+                }
+            )
+            next_idx += 1
+
+    def _has_eye_consent(self) -> bool:
+        pid = self.db.get_setting("participant_id", "P01")
+        p = self.db.get_participant(pid)
+        return bool(p and p.get("eye_consent_granted"))
+
+    def set_eye_consent(self, granted: bool, purge_eye_samples: bool = False) -> Dict[str, Any]:
+        with self._lock:
+            pid = self.db.get_setting("participant_id", "P01")
+            res = self.db.set_participant_eye_consent(pid, granted=granted, purge_eye_samples=purge_eye_samples)
+            self.db.add_context_event(
+                participant_id=pid,
+                session_id=self.active_session_id,
+                elapsed_work_sec=self.active_elapsed_sec,
+                event_type="eye_consent_granted" if granted else "eye_consent_revoked",
+                payload={"purged_eye_samples": res.get("purged_eye_samples", 0)},
+            )
+            if not granted:
+                self.preview_camera_requested = False
+                self.vision.reset_buffer()
+            self._recompute_camera_phase()
+            state = self.get_public_state()
+            self._emit("session_updated", state)
+            return {"participant": res, "state": state}
 
     # ---------------- Session Controls ----------------
 
@@ -191,6 +250,9 @@ class SessionManager:
             self.sampling_strategy = strat
             self.active_elapsed_sec = 0.0
             self.paused_elapsed_sec = 0.0
+            self.breaks_count = 0
+            self.last_resume_bookmark = None
+            self.last_pause_reason = None
             self._schedule = schedule
             self.active_checkin = None
             self._snooze_until_s = None
@@ -199,6 +261,7 @@ class SessionManager:
             self._prompt_history_elapsed_sec = []
             self._answer_cam_start_s = None
             self._last_tick_s = self.clock()
+            self._last_db_flush_s = self.clock()
 
             self.db.add_context_event(
                 participant_id=pid,
@@ -232,27 +295,56 @@ class SessionManager:
                 self._emit("checkin_prompt", self.active_checkin)
             return state
 
-    def pause_session(self) -> Dict[str, Any]:
+    def pause_session(self, reason: str = "break", resume_bookmark: Optional[str] = None) -> Dict[str, Any]:
         with self._lock:
             if not self.active_session_id or self.status != "running":
                 return self.get_public_state()
             self._advance_clock()
             self.status = "paused"
+            self.breaks_count += 1
+            self.last_pause_reason = reason or "break"
+            if resume_bookmark is not None:
+                self.last_resume_bookmark = resume_bookmark.strip() or None
             self.db.update_session(
                 self.active_session_id,
                 status="paused",
                 active_duration_sec=round(self.active_elapsed_sec, 2),
                 paused_duration_sec=round(self.paused_elapsed_sec, 2),
+                breaks_count=self.breaks_count,
+                last_pause_reason=self.last_pause_reason,
+                last_resume_bookmark=self.last_resume_bookmark,
             )
             pid = self.db.get_setting("participant_id", "P01")
             self.db.add_context_event(
                 participant_id=pid,
                 session_id=self.active_session_id,
                 elapsed_work_sec=self.active_elapsed_sec,
-                event_type="session_pause",
-                payload={"activity": self.activity},
+                event_type="break_start" if self.last_pause_reason == "break" else "session_pause",
+                payload={
+                    "activity": self.activity,
+                    "reason": self.last_pause_reason,
+                    "has_resume_bookmark": bool(self.last_resume_bookmark),
+                },
             )
             self._recompute_camera_phase()
+            state = self.get_public_state()
+            self._emit("session_updated", state)
+            return state
+
+    def update_resume_bookmark(self, resume_bookmark: Optional[str], reason: Optional[str] = None) -> Dict[str, Any]:
+        """Save or clear an optional 1-line return-to-task bookmark to reduce post-break resumption friction."""
+        with self._lock:
+            if not self.active_session_id:
+                return self.get_public_state()
+            cleaned = (resume_bookmark or "").strip() or None
+            self.last_resume_bookmark = cleaned
+            if reason is not None:
+                self.last_pause_reason = reason
+            self.db.update_session(
+                self.active_session_id,
+                last_resume_bookmark=self.last_resume_bookmark,
+                last_pause_reason=self.last_pause_reason,
+            )
             state = self.get_public_state()
             self._emit("session_updated", state)
             return state
@@ -274,8 +366,12 @@ class SessionManager:
                 participant_id=pid,
                 session_id=self.active_session_id,
                 elapsed_work_sec=self.active_elapsed_sec,
-                event_type="session_resume",
-                payload={"activity": self.activity, "paused_total_sec": round(self.paused_elapsed_sec, 1)},
+                event_type="break_end" if self.last_pause_reason == "break" else "session_resume",
+                payload={
+                    "activity": self.activity,
+                    "paused_total_sec": round(self.paused_elapsed_sec, 1),
+                    "reason": self.last_pause_reason,
+                },
             )
             self._recompute_camera_phase()
             state = self.get_public_state()
@@ -335,6 +431,9 @@ class SessionManager:
             self.status = "idle"
             self.active_elapsed_sec = 0.0
             self.paused_elapsed_sec = 0.0
+            self.breaks_count = 0
+            self.last_resume_bookmark = None
+            self.last_pause_reason = None
             self._schedule = []
             self._snooze_until_s = None
             self._snoozed_checkin_id = None
@@ -400,7 +499,7 @@ class SessionManager:
         pid = settings["participant_id"]
         preset = self._get_preset()
 
-        cam_enabled = bool(settings.get("eye_signals_enabled", True))
+        cam_enabled = bool(settings.get("eye_signals_enabled", True)) and self._has_eye_consent()
         eye_summary = self.vision.summarize_pre_prompt(
             prompt_ts_s=self.clock(),
             primary_window_sec=float(preset.pre_prompt_primary_sec),
@@ -437,7 +536,8 @@ class SessionManager:
             prompt_ms=int(self.clock() * 1000),
         )
         self.active_checkin = chk
-        self._prompt_history_elapsed_sec.append(self.active_elapsed_sec)
+        if trigger_type not in ("start_anchor", "end_anchor"):
+            self._prompt_history_elapsed_sec.append(self.active_elapsed_sec)
         self._recompute_camera_phase()
         self._emit("checkin_prompt", chk)
         self._emit("session_updated", self.get_public_state())
@@ -555,15 +655,39 @@ class SessionManager:
             return chk
 
     def snooze_checkin(self, checkin_id: str, snooze_sec: int = 300) -> Optional[Dict[str, Any]]:
-        """Defer an active prompt by snooze_sec (default 5 min), still bounded by original 15-min expiry."""
+        """Defer an active prompt by snooze_sec (default 5 min), persisted to DB and bounded by 15-min expiry."""
         with self._lock:
             if not self.active_checkin or self.active_checkin["checkin_id"] != checkin_id:
                 return None
             self._snooze_until_s = self.clock() + snooze_sec
             self._snoozed_checkin_id = checkin_id
-            # Mark visually hidden until snooze ends
-            self.active_checkin = {**self.active_checkin, "status": "snoozed"}
+            updated = self.db.mark_checkin_snoozed(checkin_id)
+            self.active_checkin = updated or {**self.active_checkin, "status": "snoozed"}
+            pid = self.db.get_setting("participant_id", "P01")
+            self.db.add_context_event(
+                participant_id=pid,
+                session_id=self.active_session_id,
+                elapsed_work_sec=self.active_elapsed_sec,
+                event_type="checkin_snoozed",
+                payload={"checkin_id": checkin_id, "snooze_sec": snooze_sec},
+            )
             self._recompute_camera_phase()
+            self._emit("session_updated", self.get_public_state())
+            return self.active_checkin
+
+    def resume_snoozed_checkin(self, checkin_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """Allow participant to immediately reopen a snoozed check-in at a natural stopping point."""
+        with self._lock:
+            if not self.active_checkin or self.active_checkin["status"] != "snoozed":
+                return None
+            if checkin_id and self.active_checkin["checkin_id"] != checkin_id:
+                return None
+            cid = self.active_checkin["checkin_id"]
+            self._snooze_until_s = None
+            updated = self.db.mark_checkin_pending(cid)
+            self.active_checkin = updated or {**self.active_checkin, "status": "pending"}
+            self._recompute_camera_phase()
+            self._emit("checkin_prompt", self.active_checkin)
             self._emit("session_updated", self.get_public_state())
             return self.active_checkin
 
@@ -603,15 +727,19 @@ class SessionManager:
             # 2. Check snooze wake-up
             if self._snooze_until_s is not None and now >= self._snooze_until_s:
                 if self.active_checkin and self.active_checkin["status"] == "snoozed":
-                    self.active_checkin = {**self.active_checkin, "status": "pending"}
+                    cid = self.active_checkin["checkin_id"]
+                    updated = self.db.mark_checkin_pending(cid)
+                    self.active_checkin = updated or {**self.active_checkin, "status": "pending"}
                     self._snooze_until_s = None
                     self._emit("checkin_prompt", self.active_checkin)
 
             # 3. Check scheduled prompt windows when running and no active prompt blocking
             if self.active_session_id and self.status == "running" and self.active_checkin is None:
+                self._extend_random_schedule_if_needed(preset)
                 for item in self._schedule:
                     if not item["fired"] and self.active_elapsed_sec >= item["target_elapsed_sec"]:
                         item["fired"] = True
+                        self._extend_random_schedule_if_needed(preset)
                         self.db.update_session(
                             self.active_session_id,
                             active_duration_sec=round(self.active_elapsed_sec, 2),
@@ -624,8 +752,9 @@ class SessionManager:
                         )
                         break
 
-            # Periodically flush active_duration_sec to SQLite (~every 5s)
-            if self.active_session_id and int(self.active_elapsed_sec) % 5 == 0:
+            # Periodically flush active_duration_sec to SQLite (~every 5s, independent of tick rate)
+            if self.active_session_id and (now - self._last_db_flush_s >= 5.0):
+                self._last_db_flush_s = now
                 self.db.update_session(
                     self.active_session_id,
                     active_duration_sec=round(self.active_elapsed_sec, 2),
@@ -654,6 +783,11 @@ class SessionManager:
         settings = self.db.get_settings()
         if not settings.get("eye_signals_enabled", True):
             self.camera_phase = "off"
+            return self.camera_phase
+
+        # Enforce explicit informed consent before camera activation (Questionnaire PDF p.3)
+        if not self._has_eye_consent():
+            self.camera_phase = "consent_required"
             return self.camera_phase
 
         # Check active check-in phase first (Slide 9: camera OFF when prompt fires; ON during answer if exploratory)
@@ -738,6 +872,10 @@ class SessionManager:
                 "sampling_strategy": self.sampling_strategy,
                 "elapsed_work_sec": round(self.active_elapsed_sec, 1),
                 "paused_sec": round(self.paused_elapsed_sec, 1),
+                "breaks_count": self.breaks_count,
+                "last_resume_bookmark": self.last_resume_bookmark,
+                "last_pause_reason": self.last_pause_reason,
+                "eye_consent_granted": self._has_eye_consent(),
                 "camera_enabled": bool(settings.get("eye_signals_enabled", True)),
                 "camera_active": self.is_camera_active(),
                 "camera_phase": self.camera_phase,
@@ -745,6 +883,7 @@ class SessionManager:
                 "preview_camera_requested": self.preview_camera_requested,
                 "active_checkin": visible_checkin,
                 "has_snoozed_checkin": bool(self.active_checkin and self.active_checkin["status"] == "snoozed"),
+                "snoozed_checkin_id": self.active_checkin["checkin_id"] if (self.active_checkin and self.active_checkin["status"] == "snoozed") else None,
                 "telemetry": self.vision.get_latest_telemetry(),
             }
 

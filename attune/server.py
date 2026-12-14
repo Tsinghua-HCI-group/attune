@@ -156,13 +156,17 @@ class AttuneApp:
         app.router.add_post("/api/session/resume", self.handle_session_resume)
         app.router.add_post("/api/session/end", self.handle_session_end)
         app.router.add_patch("/api/session/activity", self.handle_session_activity)
+        app.router.add_patch("/api/session/bookmark", self.handle_session_bookmark)
         app.router.add_get("/api/sessions", self.handle_list_sessions)
+
+        app.router.add_post("/api/consent/eye", self.handle_eye_consent)
 
         app.router.add_get("/api/checkins", self.handle_list_checkins)
         app.router.add_post("/api/checkins/manual", self.handle_manual_checkin)
         app.router.add_post("/api/checkins/{checkin_id}/start", self.handle_checkin_start)
         app.router.add_post("/api/checkins/{checkin_id}/submit", self.handle_checkin_submit)
         app.router.add_post("/api/checkins/{checkin_id}/snooze", self.handle_checkin_snooze)
+        app.router.add_post("/api/checkins/{checkin_id}/resume-snooze", self.handle_checkin_resume_snooze)
 
         app.router.add_get("/api/events/context", self.handle_list_context_events)
         app.router.add_post("/api/events/context", self.handle_post_context_event)
@@ -260,7 +264,29 @@ class AttuneApp:
         return web.json_response(state)
 
     async def handle_session_pause(self, request: web.Request) -> web.Response:
-        return web.json_response(self.manager.pause_session())
+        body = await request.json() if request.can_read_body else {}
+        return web.json_response(
+            self.manager.pause_session(
+                reason=body.get("reason", "break"),
+                resume_bookmark=body.get("resume_bookmark"),
+            )
+        )
+
+    async def handle_session_bookmark(self, request: web.Request) -> web.Response:
+        body = await request.json() if request.can_read_body else {}
+        return web.json_response(
+            self.manager.update_resume_bookmark(
+                resume_bookmark=body.get("resume_bookmark"),
+                reason=body.get("reason"),
+            )
+        )
+
+    async def handle_eye_consent(self, request: web.Request) -> web.Response:
+        body = await request.json()
+        granted = bool(body.get("granted", False))
+        purge = bool(body.get("purge_eye_samples", False))
+        res = self.manager.set_eye_consent(granted=granted, purge_eye_samples=purge)
+        return web.json_response(res)
 
     async def handle_session_resume(self, request: web.Request) -> web.Response:
         return web.json_response(self.manager.resume_session())
@@ -328,6 +354,13 @@ class AttuneApp:
         chk = self.manager.snooze_checkin(cid, snooze_sec=snooze_sec)
         if not chk:
             return web.json_response({"error": "Active check-in not found"}, status=404)
+        return web.json_response({"checkin": chk, "state": self.manager.get_public_state()})
+
+    async def handle_checkin_resume_snooze(self, request: web.Request) -> web.Response:
+        cid = request.match_info["checkin_id"]
+        chk = self.manager.resume_snoozed_checkin(cid)
+        if not chk:
+            return web.json_response({"error": "Snoozed check-in not found"}, status=404)
         return web.json_response({"checkin": chk, "state": self.manager.get_public_state()})
 
     async def handle_list_context_events(self, request: web.Request) -> web.Response:
