@@ -14,6 +14,7 @@ import { renderSettingsCard } from "./settings.js";
 import { renderFocusWidget, updateFocusTimerOnly } from "./widget.js";
 
 const store = {
+  version: "0.6.0",
   settings: {},
   activities: [],
   presets: {},
@@ -45,11 +46,14 @@ const els = {
 };
 
 function showToast(msg) {
+  while (els.toastContainer.children.length >= 2) {
+    els.toastContainer.firstElementChild.remove();
+  }
   const div = document.createElement("div");
   div.className = "toast";
   div.textContent = msg;
   els.toastContainer.appendChild(div);
-  setTimeout(() => div.remove(), 3400);
+  setTimeout(() => div.remove(), 3000);
 }
 
 function playGentleChime() {
@@ -112,7 +116,7 @@ function syncChromeLanguage() {
     const el = document.getElementById(id);
     if (el) el.textContent = isZh ? zh : en;
   };
-  setTxt("topbar-study-badge", "Work Session Study · v0.5", "工作时段预实验 · v0.5");
+  setTxt("topbar-study-badge", `Work Session Study · v${store.version}`, `工作时段预实验 · v${store.version}`);
   setTxt("tab-btn-timetable", "Personal Timetable", "个人疲劳时间表");
   setTxt("tab-btn-camera", "Eye Signals HUD", "眼部信号监控");
   setTxt("tab-btn-pvt", "PVT-B (3 min)", "PVT-B 警觉测试");
@@ -641,6 +645,7 @@ async function init() {
   initPassiveContextTracker();
 
   const boot = await api.bootstrap();
+  store.version = boot.version || store.version;
   store.settings = boot.settings;
   store.activities = boot.activities;
   store.presets = boot.sampling_presets;

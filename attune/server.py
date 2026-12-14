@@ -13,6 +13,7 @@ from typing import Any, Dict, Optional, Set
 
 from aiohttp import WSMsgType, web
 
+from . import __version__
 from .analytics import (
     compute_mini_insights,
     compute_personal_fatigue_profile,
@@ -245,6 +246,7 @@ class AttuneApp:
         return web.json_response(
             {
                 "status": "ok",
+                "version": __version__,
                 "vision_algorithm": self.vision.algorithm,
                 "question_version": QUESTION_VERSION,
                 "timestamp_ms": int(time.time() * 1000),
@@ -255,6 +257,7 @@ class AttuneApp:
         settings = self.db.get_settings()
         return web.json_response(
             {
+                "version": __version__,
                 "question_version": QUESTION_VERSION,
                 "activities": ACTIVITIES,
                 "agent_stages": AGENT_STAGES,

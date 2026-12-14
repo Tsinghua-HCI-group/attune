@@ -67,3 +67,17 @@ This document records systematic engineering, psychometric, privacy, vision-pipe
 ### Changes & Verification
 - Added `attune_security_and_error_middleware`, `_read_json_dict()`, strict parameter bounds validation, Web Notification + subtle WebAudio chime wiring, `syncChromeLanguage()`, bilingual dashboard headers, `@media (prefers-reduced-motion: reduce)`, and `withActionLock()`.
 - **Result**: `pytest -v` -> **17 passed**, 0 warnings (added `test_api_security_headers_and_input_validation`).
+
+---
+
+## Round 5 Audit (`v0.6.0`) — Restart Recovery, Legacy Migration, Version Parity & Final Browser E2E
+### Findings Identified
+1. **Snooze Wake-Timer Lost on Server Restart**: `_restore_if_active()` restored a snoozed check-in row, but left `_snooze_until_s = None`, preventing automatic 5-minute wake-up after a restart; `snooze_checkin()` also wrote wall-clock ISO timestamps instead of session-clock timestamps.
+2. **Version String Drift**: `pyproject.toml`, `attune/__init__.py`, `index.html`, and `app.js` had diverged (`0.1.0` vs `v0.5`).
+3. **Missing Legacy Migration & Zero-Variance Regression Coverage**: No automated test previously verified upgrading a real v0.1 SQLite file in place or handling zero-variance cohorts without division-by-zero.
+
+### Changes & Verification
+- Fixed `_restore_if_active()` & `snooze_checkin()` clock-consistent snooze wake-up recovery; unified version (`0.6.0`) across backend and frontend bootstrap; added `tests/test_edge_cases.py` (legacy v0.1 migration, server restart recovery, zero-variance/codebook integrity); refreshed `README.md`.
+- **Static Checks**: `py_compile` across all Python modules + `node --check` across all 11 ES modules -> 0 syntax errors.
+- **Automated Tests**: `pytest -v` -> **20 passed**, 0 warnings.
+- **Headless Chrome E2E**: Full interactive verification of Consent Gate, Break-Resume Bookmark, Persistent Snooze + Click-to-Reopen, Q1/Q2/Q3 + per-item RTs, LOSO CV & Recent Sessions, Cohort Variance Decomposition, Research ZIP + Codebook download, and Eye HUD prolonged-closure metrics -> 0 runtime errors.

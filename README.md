@@ -1,22 +1,27 @@
-# Attune. — Low-Burden Multimodal Cognitive Fatigue Sensing & Session Study (v0.1)
+# Attune. — Low-Burden Multimodal Cognitive Fatigue Sensing & Session Study (v0.6.0)
 
 **Team 7** — Chen Ruoqu (陈若蕖) · Luo Keyun (骆科运) · Bo Jiawei (薄佳为) · Wang Yiying (王伊莹)
 
-Attune is an end-to-end local-first prototype implementing the **Attune Work Session Study** and **PC Focus Widget** design:
+Attune is an end-to-end, local-first prototype implementing the **Attune Work Session Study** and **PC Focus Widget** design:
 - **Zero extra hardware**: Uses the existing laptop webcam (EAR / PERCLOS) and lightweight work-context events.
-- **Privacy-by-design**: Runs strictly on `127.0.0.1`. Raw webcam frames remain in RAM and are discarded immediately; only derived numeric features and timestamps are persisted to local SQLite (`data/attune.db`).
+- **Privacy & Informed Consent by Design**: Runs strictly on `127.0.0.1` with security & `Cache-Control: no-store` headers. Eye sensing requires explicit recorded consent (`POST /api/consent/eye`), processes frames solely in RAM (zero raw video saved), and can be revoked anytime with optional sample purge.
 - **Evidence-based Micro Check-ins (EMA)** matching `Attune_Questionnaire_Evidence_Based.pdf`:
-  - **Q1 (1–6)** Task-related Attention (*Zanesco et al., 2020, 2024*), higher = more off-task; positive focus `7 - raw` is derived for visualization while preserving raw ordinal ratings.
+  - **Q1 (1–6)** Task-related Attention (*Zanesco et al., 2020, 2024*), higher = more off-task; positive focus `7 - raw` is derived for visualization/CSV while preserving raw ordinal scores.
   - **Q2 (0–100 VAS)** Mental Fatigue (*SPeCIFY 2025; Bach et al., 2026*), continuous track with **no default midpoint** and **no clinical/diagnostic cutoff**; supports "Right now" anchors at session start/end.
   - **Q3 (1–7, Occasional)** Perceived Task Difficulty (*Schuessler et al., 2025*), stored separately as a context covariate (never combined into a composite score).
-  - Explicit missingness coding (`answered`, `skipped`, `unsure`, `not_applicable`, `not_shown`, `expired`), **no upcoming-prompt countdown** (avoiding probe anticipation bias), and optional separate study sleepiness rating.
+  - Explicit missingness coding (`answered`, `skipped`, `unsure`, `not_applicable`, `not_shown`, `expired`), per-item response timing (`q1_rt_ms`, `q2_rt_ms`, `q3_rt_ms`), persistent snooze with click-to-reopen, **no upcoming-prompt countdown**, and optional separate study sleepiness rating.
+- **Return-to-Task Break Bookmarks**: Optional 1-line "Next step when I return..." bookmark when pausing/taking a break, surfaced upon resuming work to lower post-break re-engagement friction (Interview Result 04 / Persona 03 Jamie Wu).
 - **Synchronized Pre-Prompt Eye Sensing** (`Attune_Work_Session_Study_EN_Story_and_Notes.pptx`, Slides 6–9):
-  - Stratified 3-window pilot sampling (`0–25`, `50–75`, `95–120 min`, earliest prompt ≥ 3 min) + `Random 20 min`, `Random 20–30 min`, and `Demo Fast` presets.
-  - Camera phase synchronization: `T−180s..T−120s` Reserve → `T−120s..T` Primary Window → `T` Prompt (Camera Off) → optional Exploratory Answer Window; primary validity flag `≤ 5 min`, expiry at `15 min` (logged without imputation).
-  - Missing/away frames are **never** treated as eye closure; per-user 3-second open-eye EAR calibration (`C: Recalibrate`).
-  - Automatic vision backend fallback: **MediaPipe FaceMesh** (when installed) → **OpenCV Haar + eyelid openness estimator** → **Synthetic Physiology Simulator** (for camera-free demos & CI tests).
+  - Stratified 3-window pilot sampling (`0–25` with earliest ≥ 3 min, `50–75`, `95–120 min`) + `Random 20 min`, `Random 20–30 min` (auto-extending on long sessions), and `Demo Fast`.
+  - Synchronized camera phases: `T−180s..T−120s` Reserve → `T−120s..T` Primary Window → `T` Prompt (Camera Off) → optional Exploratory Answer Window; primary validity cutoff `≤ 5 min`, expiry at `15 min` (logged without imputation).
+  - Tracks **EAR (30s/120s & baseline delta)**, **PERCLOS (60s/120s)**, **blink rate**, **mean blink duration (ms)**, **prolonged closures (≥ 400 ms)**, and exact documented `eye_perclos_definition`. Missing/away frames are **never** counted as eye closure.
+  - Three-tier vision backend: **MediaPipe FaceMesh** (when installed) → **OpenCV Haar + interior iris/eyelid openness estimator** → **Synthetic Physiology Simulator**.
 - **Daily 3-Minute PVT-B** (*Basner et al., 2011*): millisecond reaction-time task (`ISI 1–4s`, `Lapse ≥ 355ms`, `False Start < 100ms`, `1/RT`) plus a 30s quick demo mode.
-- **Personal Fatigue Profile & Timetable** (Slides 10 & 13) + **6-Participant Pilot Feasibility Dashboard** + **CSV/JSON Research Export**.
+- **Personal Fatigue Profile, Timetable & Statistical Analytics**:
+  - Personal Fatigue Timetable (`Observe → Learn → Plan`) with coverage badges & scientific caveats.
+  - **Cohort Variance Decomposition** (between-person, between-session, within-session SD & shares).
+  - **Exploratory Leave-One-Session-Out (LOSO) CV** comparing `Time + Activity` baseline vs `Time + Activity + Eye Features`.
+  - **One-Click Research ZIP Export** (`/api/export/bundle.zip`) bundling all 6 CSVs, `attune_study_overview.json`, and an auto-generated `DATA_DICTIONARY.md`.
 
 ---
 
@@ -27,13 +32,13 @@ cd attune
 python3 run.py --port 8765
 ```
 
-Then open:
+Open:
 - **Full Study Studio + Docked Widget**: `http://127.0.0.1:8765/`
 - **Compact Floating PC Widget Mode**: `http://127.0.0.1:8765/?mode=widget`
 
 Optional flags:
 ```bash
-# Seed a realistic 6-participant x 6-workday demo dataset (clearly marked is_demo=1, resettable anytime)
+# Seed realistic 6-participant x 6-workday demo data (is_demo=1, clearable anytime)
 python3 run.py --seed-demo
 
 # Launch directly as a compact Chrome/Edge desktop app window
@@ -44,38 +49,37 @@ python3 run.py --native-camera
 ```
 
 ### Optional MediaPipe Upgrade (468-point Facial Landmarks)
-Out of the box, Attune works offline with OpenCV Haar cascades (`cv2`). On laptops with internet access, install `mediapipe` for upgraded 468-point FaceMesh EAR precision:
 ```bash
 pip install mediapipe
 ```
-Attune automatically detects and uses `mediapipe_facemesh_ear` when installed.
+Attune automatically detects and activates `mediapipe_facemesh_ear` when installed.
 
 ---
 
 ## External AI-Agent / IDE Breakpoint Webhook
 
-To log natural work breakpoints or AI-agent waiting states from external scripts or editors (without reading screen text):
 ```bash
 curl -X POST http://127.0.0.1:8765/api/events/context \
   -H "Content-Type: application/json" \
   -d '{"event_type": "agent_waiting", "payload": {"tool": "claude_code"}, "allow_event_prompt": true}'
 ```
-Cooldown and hourly prompt caps are automatically enforced.
 
 ---
 
 ## Research Export & Plot Generation
 
-Use the **Pilot Study & Export** tab in the UI, or run the CLI exporter:
+Use the **Pilot Study & Export** tab (`Download Research ZIP (+ Codebook)`) or CLI:
 ```bash
 python3 scripts/export_study_report.py --out ./exports
 ```
-Generates `attune_checkins.csv`, `attune_sessions.csv`, `attune_eye_samples.csv`, `attune_context_events.csv`, `attune_pvt_runs.csv`, `attune_study_overview.json`, and `cohort_fatigue_profile.png`.
+Outputs `attune_*.csv`, `attune_study_overview.json`, `DATA_DICTIONARY.md`, `cohort_fatigue_profile.png`, and `multimodal_perclos_vs_fatigue.png`.
 
 ---
 
-## Running Automated Tests
+## Tests & Audit History
 
 ```bash
 pytest -v
 ```
+
+See [CHANGELOG.md](CHANGELOG.md) and [docs/AUDIT_LOG.md](docs/AUDIT_LOG.md) for the complete multi-round audit trail on branch `dev_lky`.

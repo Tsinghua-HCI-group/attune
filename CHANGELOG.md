@@ -2,6 +2,14 @@
 
 All notable iterations and audit improvements to **Attune** are documented here.
 
+## [0.6.0] - 2026-12-14 (Audit Round 5: Restart Recovery, Legacy Migration & Final E2E Hardening)
+### Added
+- **Unified Version Single-Source-of-Truth**: `attune/__init__.py` (`0.6.0`) now drives `/api/health`, `/api/bootstrap`, and the Studio UI header badge.
+- **Deep Edge-Case Regression Suite** (`tests/test_edge_cases.py`, bringing total suite to 20 tests): validates legacy v0.1 SQLite schema auto-migration without data loss, mid-session server restart recovery (active duration, paused status, breaks count, resume bookmark, and snooze timer wake-up), and zero-variance/sparse analytics edge cases.
+- Updated `README.md` documenting all v0.6.0 capabilities, privacy/consent guarantees, statistical exports, and audit history.
+### Fixed
+- **Snooze Recovery Across Server Restarts**: `SessionManager._restore_if_active()` now restores `_snooze_until_s` from persisted `last_snoozed_at` (using consistent session clock timestamps) so a snoozed prompt wakes automatically even after process restart.
+
 ## [0.5.0] - 2026-12-14 (Audit Round 4: Security/Validation Middleware, Notifications, Full i18n & A11y)
 ### Added
 - **Security & Error-Handling Middleware** (`attune_security_and_error_middleware` in `attune/server.py`): adds `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store` on all `/api/*` routes; returns structured `400 Bad Request` JSON for malformed JSON, missing fields, invalid base64, and out-of-range settings (`participant_id` sanitized to `[A-Za-z0-9_-]{1,32}`, `q3_probability` in `[0,1]`, `snooze_sec` in `[10,900]`).

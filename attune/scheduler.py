@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import random
 import threading
 import time
@@ -105,7 +106,7 @@ class SessionManager:
         self._last_tick_s = self.clock()
         self._last_db_flush_s = self.clock()
 
-        # Restore any pending/answering check-in
+        # Restore any pending/answering/snoozed check-in (including wake timer if snoozed)
         pending = [
             c
             for c in self.db.list_checkins(session_id=ses["session_id"])
@@ -113,6 +114,19 @@ class SessionManager:
         ]
         if pending:
             self.active_checkin = pending[-1]
+            if self.active_checkin["status"] == "snoozed":
+                self._snoozed_checkin_id = self.active_checkin["checkin_id"]
+                last_snz = self.active_checkin.get("last_snoozed_at")
+                if last_snz:
+                    from datetime import datetime
+
+                    try:
+                        snz_epoch = datetime.fromisoformat(last_snz.replace("Z", "+00:00")).timestamp()
+                        self._snooze_until_s = snz_epoch + 300.0
+                    except Exception:
+                        self._snooze_until_s = self.clock() + 300.0
+                else:
+                    self._snooze_until_s = self.clock() + 300.0
         self._recompute_camera_phase()
 
     def _generate_schedule(self, preset: SamplingPreset) -> List[Dict[str, Any]]:
@@ -661,7 +675,8 @@ class SessionManager:
                 return None
             self._snooze_until_s = self.clock() + snooze_sec
             self._snoozed_checkin_id = checkin_id
-            updated = self.db.mark_checkin_snoozed(checkin_id)
+            snz_iso = datetime.fromtimestamp(self.clock(), tz=timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+            updated = self.db.mark_checkin_snoozed(checkin_id, now_iso=snz_iso)
             self.active_checkin = updated or {**self.active_checkin, "status": "snoozed"}
             pid = self.db.get_setting("participant_id", "P01")
             self.db.add_context_event(

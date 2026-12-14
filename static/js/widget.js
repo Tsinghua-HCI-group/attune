@@ -25,7 +25,7 @@ export function renderFocusWidget(container, ctx) {
   const statusPill = isRunning
     ? `<span class="status-badge-inline running">● ${lang === "zh" ? "专注计时中" : "Session active"}</span>`
     : isPaused
-      ? `<span class="status-badge-inline paused">❚❚ ${lang === "zh" ? "已暂停" : "Paused"}</span>`
+      ? `<span class="status-badge-inline paused">|| ${lang === "zh" ? "已暂停" : "Paused"}</span>`
       : `<span class="status-badge-inline">${lang === "zh" ? "准备开始" : "Ready to start"}</span>`;
 
   const snoozedTag = state.has_snoozed_checkin
