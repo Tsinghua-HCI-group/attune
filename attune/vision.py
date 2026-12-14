@@ -72,6 +72,8 @@ class FrameObservation:
     is_closed: bool
     facing_screen: bool
     blink_event: bool
+    blink_duration_ms: Optional[float]
+    prolonged_closure_event: bool
     phase: str
     algorithm: str
     overlay: Optional[Dict[str, Any]] = None
@@ -104,7 +106,8 @@ class EyeSignalEngine:
         self._last_ts_s: Optional[float] = None
         self._was_closed: bool = False
         self._closed_started_s: Optional[float] = None
-        self._closed_run_indices: List[int] = []
+        self._prolonged_flagged_for_current: bool = False
+        self._smoothed_face_box: Optional[List[float]] = None
 
         # Calibration state (3-second open-eye baseline capture)
         self._calibrating: bool = False
@@ -143,14 +146,21 @@ class EyeSignalEngine:
             "valid_sec_60s": 0.0,
             "valid_ratio_60s": 0.0,
             "blink_rate_60s": 0.0,
+            "mean_blink_dur_ms_60s": None,
+            "prolonged_closures_60s": 0,
             "ear_baseline": self.ear_baseline,
             "closure_threshold": self.closure_threshold,
+            "perclos_definition": self.get_perclos_definition(),
             "calibrating": False,
             "calibration_progress": 0.0,
             "algorithm": self.algorithm,
             "overlay": None,
             "timestamp_ms": int(time.time() * 1000),
         }
+
+    def get_perclos_definition(self) -> str:
+        suffix = "excl_short_blinks_150ms" if self.exclude_short_blinks else "all_valid_closures"
+        return f"ear_ratio_{self.ear_closure_ratio:.2f}_{suffix}"
 
     def _init_vision_backends(self) -> None:
         if mp is not None:
@@ -226,6 +236,18 @@ class EyeSignalEngine:
             self._last_ts_s = None
             self._was_closed = False
             self._closed_started_s = None
+            self._prolonged_flagged_for_current = False
+            self._smoothed_face_box = None
+
+    def _smooth_face_box(self, box: List[float], alpha: float = 0.45) -> List[float]:
+        if self._smoothed_face_box is None:
+            self._smoothed_face_box = list(box)
+            return box
+        smoothed = [
+            round(alpha * b + (1.0 - alpha) * p, 4) for b, p in zip(box, self._smoothed_face_box)
+        ]
+        self._smoothed_face_box = smoothed
+        return smoothed
 
     # ---------------- Core Frame Processing ----------------
 
@@ -314,23 +336,65 @@ class EyeSignalEngine:
         )
 
     def _estimate_eye_patch_ear(self, eye_gray: np.ndarray) -> float:
-        """Estimate eyelid vertical openness proxy from an eye ROI via dark-band vertical projection."""
+        """Estimate eyelid vertical openness proxy from an eye ROI.
+
+        Combines central iris/pupil vertical height ratio and vertical eyelid edge separation
+        (Sobel dI/dy) so wide-open eyes map to ~0.27-0.36 while closed/slit eyes map below 0.20.
+        """
         eh, ew = eye_gray.shape[:2]
         if eh < 8 or ew < 12:
             return 0.25
-        # Crop central horizontal band (avoids eyebrow at top and cheek at bottom)
-        y0, y1 = int(eh * 0.22), int(eh * 0.82)
-        x0, x1 = int(ew * 0.15), int(ew * 0.85)
+
+        # Focus on central eye aperture (exclude eyebrows at top and cheek at bottom)
+        y0, y1 = int(eh * 0.18), int(eh * 0.86)
+        x0, x1 = int(ew * 0.18), int(ew * 0.82)
         crop = eye_gray[y0:y1, x0:x1]
-        if crop.size == 0:
+        if crop.shape[0] < 6 or crop.shape[1] < 6:
             return 0.25
-        eq = cv2.equalizeHist(crop)
-        row_darkness = 255.0 - eq.mean(axis=1)
-        thresh = float(np.percentile(row_darkness, 70))
-        open_rows = int(np.sum(row_darkness >= max(thresh, 130.0)))
-        ratio = open_rows / max(float(crop.shape[1]), 1.0)
-        # Calibrate proxy into physiological EAR range (~0.10 closed .. ~0.38 wide open)
-        return float(np.clip(0.12 + ratio * 0.65, 0.08, 0.42))
+
+        blur = cv2.GaussianBlur(crop, (3, 3), 0)
+        ch, cw = blur.shape[:2]
+
+        # 1. Central vertical profile around pupil/iris (central 50% of crop width)
+        cx0, cx1 = int(cw * 0.25), max(int(cw * 0.75), int(cw * 0.25) + 2)
+        center_band = blur[:, cx0:cx1]
+        row_intensity = center_band.mean(axis=1)
+        # Search for pupil/iris core inside interior rows (20%..82%) so thick eyeglass rims/eyebrows at edges don't hijack min_row
+        inner_start = max(1, int(ch * 0.20))
+        inner_end = min(ch - 1, max(inner_start + 2, int(ch * 0.82)))
+        inner_profile = row_intensity[inner_start:inner_end]
+        lo_val = float(np.min(inner_profile))
+        hi_val = float(np.max(row_intensity))
+        contrast = hi_val - lo_val
+
+        # Nearly flat / featureless eyelid skin -> closed eye
+        if contrast < 14.0:
+            return 0.14
+
+        # Measure contiguous vertical dark band around the interior iris core
+        mid_thresh = lo_val + contrast * 0.52
+        min_row = inner_start + int(np.argmin(inner_profile))
+        top = min_row
+        while top > 0 and row_intensity[top - 1] <= mid_thresh:
+            top -= 1
+        bot = min_row
+        while bot < ch - 1 and row_intensity[bot + 1] <= mid_thresh:
+            bot += 1
+        dark_span = float(bot - top + 1)
+
+        # 2. Vertical edge separation via |dI/dy| between upper & lower eyelid borders
+        sobel_y = np.abs(cv2.Sobel(blur, cv2.CV_32F, 0, 1, ksize=3)).mean(axis=1)
+        top_half = sobel_y[: max(2, ch // 2)]
+        bot_half = sobel_y[max(2, ch // 2) :]
+        edge_span = float((max(2, ch // 2) + int(np.argmax(bot_half))) - int(np.argmax(top_half)))
+
+        # Normalized vertical-to-horizontal aperture proxy calibrated to standard EAR scale
+        iris_ratio = dark_span / max(float(cw), 1.0)
+        edge_ratio = edge_span / max(float(cw), 1.0)
+        blended = 0.60 * iris_ratio + 0.40 * edge_ratio
+        # Map typical open eye (blended ~ 0.35-0.65) -> 0.27-0.37; closed slit (blended ~ 0.08-0.20) -> 0.11-0.19
+        ear = 0.09 + blended * 0.46
+        return float(np.clip(ear, 0.09, 0.40))
 
     def _process_with_opencv(
         self, frame_bgr: np.ndarray, phase: str, timestamp_s: Optional[float]
@@ -348,9 +412,9 @@ class EyeSignalEngine:
                 phase=phase, algorithm="opencv_haar_eyelid_ear", timestamp_s=timestamp_s, overlay=None
             )
 
-        # Pick largest detected face
+        # Pick largest detected face and apply mild EMA smoothing to prevent overlay jitter
         fx, fy, fw, fh = max(faces, key=lambda b: b[2] * b[3])
-        face_box = [round(fx / w, 4), round(fy / h, 4), round(fw / w, 4), round(fh / h, 4)]
+        face_box = self._smooth_face_box([round(fx / w, 4), round(fy / h, 4), round(fw / w, 4), round(fh / h, 4)])
 
         # Upper-half face ROI for eyes
         upper_h = int(fh * 0.58)
@@ -384,17 +448,19 @@ class EyeSignalEngine:
             ear_l = self._estimate_eye_patch_ear(roi_gray[ey : ey + eh, ex : ex + ew])
             eye_pts_l = self._eye_box_to_6_pts(fx + ex, fy + ey, ew, eh, w, h)
         else:
-            # Face clearly present & upright but left eye closed/undetected -> low EAR proxy
-            ear_l = round(self.closure_threshold * 0.78, 4)
-            eye_pts_l = self._eye_box_to_6_pts(fx + int(fw * 0.18), fy + int(fh * 0.28), int(fw * 0.24), int(fh * 0.12), w, h)
+            # Anatomical left-eye ROI fallback (handles eyeglasses / low-contrast frames without falsely assuming closure)
+            ax, ay, aw, ah = int(fw * 0.14), int(fh * 0.24), int(fw * 0.32), int(fh * 0.22)
+            ear_l = self._estimate_eye_patch_ear(roi_gray[ay : ay + ah, ax : ax + aw])
+            eye_pts_l = self._eye_box_to_6_pts(fx + ax, fy + ay, aw, ah, w, h)
 
         if re is not None:
             ex, ey, ew, eh = re
             ear_r = self._estimate_eye_patch_ear(roi_gray[ey : ey + eh, ex : ex + ew])
             eye_pts_r = self._eye_box_to_6_pts(fx + ex, fy + ey, ew, eh, w, h)
         else:
-            ear_r = round(self.closure_threshold * 0.78, 4)
-            eye_pts_r = self._eye_box_to_6_pts(fx + int(fw * 0.58), fy + int(fh * 0.28), int(fw * 0.24), int(fh * 0.12), w, h)
+            ax, ay, aw, ah = int(fw * 0.54), int(fh * 0.24), int(fw * 0.32), int(fh * 0.22)
+            ear_r = self._estimate_eye_patch_ear(roi_gray[ay : ay + ah, ax : ax + aw])
+            eye_pts_r = self._eye_box_to_6_pts(fx + ax, fy + ay, aw, ah, w, h)
 
         overlay = {
             "face_box": face_box,
@@ -506,10 +572,11 @@ class EyeSignalEngine:
         with self._lock:
             now = timestamp_s if timestamp_s is not None else time.time()
             if self._last_ts_s is None:
-                dt = 0.1
+                dt = 0.15
             else:
-                # Cap dt at 1.0s so gaps/camera pauses never inflate observation time
-                dt = min(1.0, max(0.01, now - self._last_ts_s))
+                raw_gap = now - self._last_ts_s
+                # After camera standby/pause (>1.5s gap), reset to nominal frame interval so first frame doesn't inflate duration
+                dt = 0.15 if raw_gap > 1.5 else min(1.0, max(0.01, raw_gap))
             self._last_ts_s = now
 
             ear_avg: Optional[float] = None
@@ -544,16 +611,26 @@ class EyeSignalEngine:
                             },
                         )
 
-            # Closure & blink classification (ONLY on valid frames!)
+            # Closure, blink duration & prolonged closure (>=400ms) classification (ONLY on valid frames!)
             is_closed = bool(is_valid and ear_avg is not None and ear_avg < self.closure_threshold)
             blink_event = False
+            blink_duration_ms: Optional[float] = None
+            prolonged_closure_event = False
             if is_valid:
                 if is_closed and not self._was_closed:
                     self._closed_started_s = now
+                    self._prolonged_flagged_for_current = False
+                elif is_closed and self._was_closed and self._closed_started_s is not None:
+                    if not self._prolonged_flagged_for_current and (now - self._closed_started_s) >= 0.40:
+                        prolonged_closure_event = True
+                        self._prolonged_flagged_for_current = True
                 elif not is_closed and self._was_closed:
                     closed_dur = now - (self._closed_started_s or now)
                     if 0.06 <= closed_dur <= 1.2:
                         blink_event = True
+                        blink_duration_ms = round(closed_dur * 1000.0, 1)
+                    if closed_dur >= 0.40 and not self._prolonged_flagged_for_current:
+                        prolonged_closure_event = True
                     # If configured to exclude brief blinks (<150ms) from PERCLOS, retroactively unflag them
                     if self.exclude_short_blinks and closed_dur < 0.15:
                         cutoff = self._closed_started_s or now
@@ -562,10 +639,13 @@ class EyeSignalEngine:
                                 break
                             obs.is_closed = False
                     self._closed_started_s = None
+                    self._prolonged_flagged_for_current = False
                 self._was_closed = is_closed
             else:
                 self._was_closed = False
                 self._closed_started_s = None
+                self._prolonged_flagged_for_current = False
+                self._smoothed_face_box = None
 
             obs = FrameObservation(
                 timestamp_s=now,
@@ -577,6 +657,8 @@ class EyeSignalEngine:
                 is_closed=is_closed,
                 facing_screen=facing_screen,
                 blink_event=blink_event,
+                blink_duration_ms=blink_duration_ms,
+                prolonged_closure_event=prolonged_closure_event,
                 phase=phase,
                 algorithm=algorithm or self.algorithm,
                 overlay=overlay,
@@ -591,6 +673,7 @@ class EyeSignalEngine:
                 "is_valid": is_valid,
                 "is_closed": is_closed,
                 "blink_detected": blink_event,
+                "prolonged_closure_detected": prolonged_closure_event,
                 "ear_avg": ear_avg,
                 "ear_left": ear_left,
                 "ear_right": ear_right,
@@ -598,8 +681,11 @@ class EyeSignalEngine:
                 "valid_sec_60s": roll60["valid_sec"],
                 "valid_ratio_60s": roll60["valid_ratio"],
                 "blink_rate_60s": roll60["blink_rate_per_min"],
+                "mean_blink_dur_ms_60s": roll60["mean_blink_dur_ms"],
+                "prolonged_closures_60s": roll60["prolonged_closure_count"],
                 "ear_baseline": self.ear_baseline,
                 "closure_threshold": self.closure_threshold,
+                "perclos_definition": self.get_perclos_definition(),
                 "calibrating": self._calibrating,
                 "calibration_progress": round(cal_progress, 2),
                 "calibration_completed": cal_completed_meta,
@@ -640,6 +726,8 @@ class EyeSignalEngine:
                 "perclos_pct": None,
                 "blink_count": 0,
                 "blink_rate_per_min": None,
+                "mean_blink_dur_ms": None,
+                "prolonged_closure_count": 0,
             }
 
         total_sec = sum(o.dt_s for o in samples)
@@ -647,6 +735,8 @@ class EyeSignalEngine:
         valid_sec = sum(o.dt_s for o in valid_samples)
         closed_valid_sec = sum(o.dt_s for o in valid_samples if o.is_closed)
         blink_count = sum(1 for o in valid_samples if o.blink_event)
+        blink_durs = [o.blink_duration_ms for o in valid_samples if o.blink_duration_ms is not None]
+        prolonged_count = sum(1 for o in valid_samples if o.prolonged_closure_event)
 
         valid_ratio = round(valid_sec / total_sec, 4) if total_sec > 0 else 0.0
         if valid_samples and valid_sec > 0:
@@ -655,11 +745,13 @@ class EyeSignalEngine:
             ear_std = round(float(np.std(ears)), 4)
             perclos_pct = round((closed_valid_sec / valid_sec) * 100.0, 2)
             blink_rate = round(blink_count / (valid_sec / 60.0), 2) if valid_sec >= 5.0 else None
+            mean_blink_dur = round(float(np.mean(blink_durs)), 1) if blink_durs else None
         else:
             ear_mean = None
             ear_std = None
             perclos_pct = None
             blink_rate = None
+            mean_blink_dur = None
 
         return {
             "frame_count": len(samples),
@@ -673,6 +765,8 @@ class EyeSignalEngine:
             "perclos_pct": perclos_pct,
             "blink_count": blink_count,
             "blink_rate_per_min": blink_rate,
+            "mean_blink_dur_ms": mean_blink_dur,
+            "prolonged_closure_count": prolonged_count,
         }
 
     def summarize_pre_prompt(
@@ -698,8 +792,12 @@ class EyeSignalEngine:
                     "pre_perclos_60s": None,
                     "pre_perclos_120s": None,
                     "pre_blink_rate": None,
+                    "pre_mean_blink_dur_ms": None,
+                    "pre_prolonged_closures": 0,
+                    "pre_ear_baseline_delta": None,
                     "eye_quality_flag": "camera_off",
                     "eye_algorithm": self.algorithm,
+                    "eye_perclos_definition": self.get_perclos_definition(),
                     "eye_ear_baseline": self.ear_baseline,
                     "eye_closure_threshold": self.closure_threshold,
                 }
@@ -715,6 +813,12 @@ class EyeSignalEngine:
             else:
                 flag = "ok"
 
+            ear_delta = (
+                round(s120["ear_mean"] - self.ear_baseline, 4)
+                if s120["ear_mean"] is not None
+                else None
+            )
+
             return {
                 "pre_window_sec": primary_window_sec,
                 "pre_valid_ratio": s120["valid_ratio"],
@@ -725,8 +829,12 @@ class EyeSignalEngine:
                 "pre_perclos_60s": s60["perclos_pct"],
                 "pre_perclos_120s": s120["perclos_pct"],
                 "pre_blink_rate": s120["blink_rate_per_min"],
+                "pre_mean_blink_dur_ms": s120["mean_blink_dur_ms"],
+                "pre_prolonged_closures": s120["prolonged_closure_count"],
+                "pre_ear_baseline_delta": ear_delta,
                 "eye_quality_flag": flag,
                 "eye_algorithm": self.algorithm,
+                "eye_perclos_definition": self.get_perclos_definition(),
                 "eye_ear_baseline": self.ear_baseline,
                 "eye_closure_threshold": self.closure_threshold,
             }

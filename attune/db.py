@@ -141,8 +141,12 @@ class AttuneDB:
                 pre_perclos_60s REAL,
                 pre_perclos_120s REAL,
                 pre_blink_rate REAL,
+                pre_mean_blink_dur_ms REAL,
+                pre_prolonged_closures INTEGER,
+                pre_ear_baseline_delta REAL,
                 eye_quality_flag TEXT, -- ok | low_valid_ratio | camera_off | no_frames
                 eye_algorithm TEXT,
+                eye_perclos_definition TEXT,
                 eye_ear_baseline REAL,
                 eye_closure_threshold REAL,
                 -- Exploratory answer-period eye summary (Slide 9)
@@ -234,6 +238,10 @@ class AttuneDB:
                 ("q3_rt_ms", "INTEGER"),
                 ("snooze_count", "INTEGER NOT NULL DEFAULT 0"),
                 ("last_snoozed_at", "TEXT"),
+                ("pre_mean_blink_dur_ms", "REAL"),
+                ("pre_prolonged_closures", "INTEGER"),
+                ("pre_ear_baseline_delta", "REAL"),
+                ("eye_perclos_definition", "TEXT"),
             ],
         }
         for table, cols in migrations.items():
@@ -547,7 +555,8 @@ class AttuneDB:
                     pre_window_sec, pre_valid_ratio, pre_valid_sec,
                     pre_ear_30s_mean, pre_ear_120s_mean, pre_ear_std,
                     pre_perclos_60s, pre_perclos_120s, pre_blink_rate,
-                    eye_quality_flag, eye_algorithm, eye_ear_baseline, eye_closure_threshold,
+                    pre_mean_blink_dur_ms, pre_prolonged_closures, pre_ear_baseline_delta,
+                    eye_quality_flag, eye_algorithm, eye_perclos_definition, eye_ear_baseline, eye_closure_threshold,
                     is_demo
                 ) VALUES (
                     ?, ?, ?, ?, ?,
@@ -558,7 +567,8 @@ class AttuneDB:
                     ?, ?, ?,
                     ?, ?, ?,
                     ?, ?, ?,
-                    ?, ?, ?, ?,
+                    ?, ?, ?,
+                    ?, ?, ?, ?, ?,
                     ?
                 )
                 """,
@@ -589,8 +599,12 @@ class AttuneDB:
                     eye.get("pre_perclos_60s"),
                     eye.get("pre_perclos_120s"),
                     eye.get("pre_blink_rate"),
+                    eye.get("pre_mean_blink_dur_ms"),
+                    eye.get("pre_prolonged_closures"),
+                    eye.get("pre_ear_baseline_delta"),
                     eye.get("eye_quality_flag"),
                     eye.get("eye_algorithm"),
+                    eye.get("eye_perclos_definition"),
                     eye.get("eye_ear_baseline"),
                     eye.get("eye_closure_threshold"),
                     1 if is_demo else 0,

@@ -28,3 +28,16 @@ This document records systematic engineering, psychometric, privacy, vision-pipe
 ### Changes & Verification
 - Added schema migration (`_migrate_schema`), participant consent gate (`POST /api/consent/eye`), optional purge on revocation, break-resume bookmarks (`PATCH /api/session/bookmark`), persistent snooze + manual resume (`POST /api/checkins/{id}/resume-snooze`), per-question `q1_rt_ms/q2_rt_ms/q3_rt_ms`, monotonic 5s DB flush, and dynamic random schedule extension.
 - **Result**: `pytest -v` -> **14 passed**, 0 warnings.
+
+---
+
+## Round 2 Audit (`v0.3.0`) — Vision Pipeline (EAR / PERCLOS), OpenCV Accuracy & Frame Backpressure
+### Findings Identified
+1. **Standby Gap `dt` Inflation Bug**: After camera standby (`> 1.5s` gap), `record_observation()` clamped `dt` to `1.0s` instead of nominal `0.15s`, over-weighting the first resumed frame by ~7x in `valid_sec` and `PERCLOS`.
+2. **Eyeglasses False-Closure Bug in OpenCV Fallback**: When `haarcascade_eye_tree_eyeglasses.xml` missed eyes behind eyeglasses, `_process_with_opencv()` hardcoded `ear = closure_threshold * 0.78`, falsely reporting 100% closed eyes. Additionally, the old 70th-percentile vertical row ratio capped open-eye EAR at `~0.17`.
+3. **Missing Drowsiness Differentiators**: Per Abe (2023), separating brief blinks (`< 150ms`) from prolonged closures (`>= 400ms`), recording mean blink duration, baseline-normalized `ear_baseline_delta`, and logging the exact `eye_perclos_definition` string are essential for valid pilot interpretation.
+4. **Browser Frame Queue Risk**: `setInterval(..., 160)` could queue frames faster than a slow machine can decode/process them.
+
+### Changes & Verification
+- Re-engineered `_estimate_eye_patch_ear()` using interior-row iris span + vertical Sobel edge separation + anatomical eye-ROI fallback; added EMA face-box smoothing; clamped standby gap `dt = 0.15s`; persisted `pre_mean_blink_dur_ms`, `pre_prolonged_closures`, `pre_ear_baseline_delta`, `eye_perclos_definition`; added browser frame in-flight backpressure & Eye HUD inline consent banner.
+- **Result**: `pytest -v` -> **16 passed**, 0 warnings (verified OpenCV open `0.344` vs closed `0.112` discrimination, standby `dt` clamp, prolonged closure detection, and short-blink exclusion).

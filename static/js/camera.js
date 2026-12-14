@@ -15,6 +15,8 @@ export class CameraHudController {
     this.hiddenCanvas = document.getElementById("hidden-webcam-canvas");
     this.stream = null;
     this.captureTimer = null;
+    this.frameInFlight = false;
+    this.frameInFlightSince = 0;
     this.camError = null;
     this.earHistory = [];
     this.lastState = null;
@@ -78,6 +80,11 @@ export class CameraHudController {
 
   _captureAndSendFrame() {
     if (!this.stream || !this.videoEl || this.videoEl.readyState < 2) return;
+    const now = performance.now();
+    // Backpressure guard: skip frame if previous frame is still processing (1.5s safety reset)
+    if (this.frameInFlight && now - this.frameInFlightSince < 1500) return;
+    this.frameInFlight = true;
+    this.frameInFlightSince = now;
     const ctx = this.hiddenCanvas.getContext("2d");
     ctx.drawImage(this.videoEl, 0, 0, this.hiddenCanvas.width, this.hiddenCanvas.height);
     const dataUrl = this.hiddenCanvas.toDataURL("image/jpeg", 0.65);
@@ -86,6 +93,7 @@ export class CameraHudController {
 
   onTelemetry(tel) {
     if (!tel) return;
+    this.frameInFlight = false;
     this.lastTelemetry = tel;
     this.earHistory.push({
       is_valid: tel.is_valid,
@@ -115,12 +123,24 @@ export class CameraHudController {
         : "EAR: —  (waiting for valid frames)";
     const perclosLine =
       tel.perclos_60s !== null && tel.perclos_60s !== undefined
-        ? `PERCLOS 60s: ${Number(tel.perclos_60s).toFixed(1)}%  (valid ${Number(tel.valid_sec_60s || 0).toFixed(1)}s)`
+        ? `PERCLOS 60s: ${Number(tel.perclos_60s).toFixed(1)}%  (valid ${Number(tel.valid_sec_60s || 0).toFixed(1)}s) · Blinks: ${tel.blink_rate_60s ?? "—"}/m · Prolonged >=400ms: ${tel.prolonged_closures_60s ?? 0}`
         : `PERCLOS 60s: —  (valid ${Number(tel.valid_sec_60s || 0).toFixed(1)}s)`;
 
     const calStatus = tel.calibrating
       ? `Calibrating baseline… ${Math.round((tel.calibration_progress || 0) * 100)}%`
-      : `Baseline EAR: ${Number(tel.ear_baseline || 0.31).toFixed(3)} · Closure thresh: ${Number(tel.closure_threshold || 0.223).toFixed(3)}`;
+      : `Baseline EAR: ${Number(tel.ear_baseline || 0.31).toFixed(3)} · Closure thresh: ${Number(tel.closure_threshold || 0.223).toFixed(3)} · Blink dur: ${tel.mean_blink_dur_ms_60s ?? "—"} ms`;
+
+    const consentBanner =
+      !state.eye_consent_granted
+        ? `
+          <div class="disclaimer-banner" style="margin-bottom:14px;border-left-color:var(--status-amber);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+            <div>
+              <strong>Informed Consent Required:</strong> Eye sensing stays 100% local in memory (raw video is never recorded or uploaded). You can pause or revoke consent at any time.
+            </div>
+            <button class="btn-primary" id="cam-btn-grant-consent">Agree &amp; Enable Local Eye Sensing</button>
+          </div>
+        `
+        : "";
 
     this.container.innerHTML = `
       <div class="panel-card">
@@ -143,6 +163,8 @@ export class CameraHudController {
             </button>
           </div>
         </div>
+
+        ${consentBanner}
 
         <div class="hud-shell">
           <div class="hud-header">
@@ -215,6 +237,10 @@ export class CameraHudController {
     this.container.querySelector("#cam-btn-calibrate").addEventListener("click", () => {
       this.callbacks.onStartCalibration();
     });
+    const grantBtn = this.container.querySelector("#cam-btn-grant-consent");
+    if (grantBtn) {
+      grantBtn.addEventListener("click", () => this.callbacks.onGrantConsent());
+    }
 
     this._drawOverlayCanvas();
   }
@@ -242,11 +268,11 @@ export class CameraHudController {
         : "EAR: —  (waiting for valid frames)";
     perclosEl.textContent =
       tel.perclos_60s !== null && tel.perclos_60s !== undefined
-        ? `PERCLOS 60s: ${Number(tel.perclos_60s).toFixed(1)}%  (valid ${Number(tel.valid_sec_60s || 0).toFixed(1)}s)`
+        ? `PERCLOS 60s: ${Number(tel.perclos_60s).toFixed(1)}%  (valid ${Number(tel.valid_sec_60s || 0).toFixed(1)}s) · Blinks: ${tel.blink_rate_60s ?? "—"}/m · Prolonged >=400ms: ${tel.prolonged_closures_60s ?? 0}`
         : `PERCLOS 60s: —  (valid ${Number(tel.valid_sec_60s || 0).toFixed(1)}s)`;
     calEl.textContent = tel.calibrating
       ? `Calibrating baseline… ${Math.round((tel.calibration_progress || 0) * 100)}%`
-      : `Baseline EAR: ${Number(tel.ear_baseline || 0.31).toFixed(3)} · Closure thresh: ${Number(tel.closure_threshold || 0.223).toFixed(3)}`;
+      : `Baseline EAR: ${Number(tel.ear_baseline || 0.31).toFixed(3)} · Closure thresh: ${Number(tel.closure_threshold || 0.223).toFixed(3)} · Blink dur: ${tel.mean_blink_dur_ms_60s ?? "—"} ms`;
 
     if (chartEl) {
       chartEl.innerHTML = renderLiveEarTimelineSVG(this.earHistory, tel.closure_threshold);

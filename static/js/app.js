@@ -111,12 +111,27 @@ const cameraCtrl = new CameraHudController(els.panelCamera, {
   },
   onStartCalibration: async () => {
     try {
+      if (!store.state.eye_consent_granted) {
+        showToast("Please grant local eye sensing consent first");
+        return;
+      }
       if (!store.state.camera_active) {
         store.state = await api.setCameraPreview(true);
         cameraCtrl.syncStream(store.state, store.settings);
       }
       await api.startCalibration(3.0);
       showToast("Look comfortably at screen for 3s to calibrate open-eye EAR baseline…");
+    } catch (err) {
+      showToast(err.message);
+    }
+  },
+  onGrantConsent: async () => {
+    try {
+      const res = await api.setEyeConsent(true, false);
+      store.state = res.state;
+      cameraCtrl.syncStream(store.state, store.settings);
+      renderAll();
+      showToast("Local eye sensing consent recorded");
     } catch (err) {
       showToast(err.message);
     }

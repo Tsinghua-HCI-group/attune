@@ -67,3 +67,53 @@ def test_camera_off_and_blank_frame_handling() -> None:
     off_sum = engine.summarize_pre_prompt(prompt_ts_s=3001.0, primary_window_sec=120.0, camera_enabled=False)
     assert off_sum["eye_quality_flag"] == "camera_off"
     assert off_sum["pre_perclos_60s"] is None
+
+
+def test_standby_gap_dt_clamp_and_prolonged_closures() -> None:
+    engine = EyeSignalEngine(ear_baseline=0.30, ear_closure_ratio=0.72, exclude_short_blinks=True)
+    # First frame at t=100, then 10-minute standby gap -> frame at t=700 must NOT inflate valid_sec by 1.0s
+    engine.record_observation(0.31, 0.31, is_valid=True, facing_screen=True, timestamp_s=100.0)
+    tel_after_gap = engine.record_observation(0.31, 0.31, is_valid=True, facing_screen=True, timestamp_s=700.0)
+    assert tel_after_gap["valid_sec_60s"] <= 0.25
+
+    # Simulate one short blink (100ms, excluded from PERCLOS) and one prolonged closure (500ms, counted!)
+    t = 700.1
+    for _ in range(10):  # 1.0s open
+        engine.record_observation(0.31, 0.31, is_valid=True, facing_screen=True, timestamp_s=t)
+        t += 0.1
+    # Short blink: 100ms closed -> excluded when exclude_short_blinks=True
+    engine.record_observation(0.14, 0.14, is_valid=True, facing_screen=True, timestamp_s=t)
+    t += 0.1
+    engine.record_observation(0.31, 0.31, is_valid=True, facing_screen=True, timestamp_s=t)
+    t += 0.1
+    # Prolonged slow closure: 500ms closed -> triggers prolonged_closure_event
+    for _ in range(5):
+        engine.record_observation(0.13, 0.13, is_valid=True, facing_screen=True, timestamp_s=t)
+        t += 0.1
+    tel_end = engine.record_observation(0.31, 0.31, is_valid=True, facing_screen=True, timestamp_s=t)
+
+    assert tel_end["prolonged_closures_60s"] == 1
+    assert tel_end["mean_blink_dur_ms_60s"] is not None
+    summary = engine.summarize_pre_prompt(prompt_ts_s=t + 0.1, primary_window_sec=60.0, camera_enabled=True)
+    assert summary["pre_prolonged_closures"] == 1
+    assert summary["pre_ear_baseline_delta"] is not None
+    assert "excl_short_blinks" in summary["eye_perclos_definition"]
+
+
+def test_opencv_open_vs_closed_eye_patch_discrimination() -> None:
+    import cv2
+
+    engine = EyeSignalEngine()
+    open_eye = np.full((60, 100), 215, dtype=np.uint8)
+    cv2.circle(open_eye, (50, 30), 16, 35, -1)
+    cv2.ellipse(open_eye, (50, 30), (34, 17), 0, 0, 360, 60, 2)
+
+    closed_eye = np.full((60, 100), 200, dtype=np.uint8)
+    cv2.line(closed_eye, (15, 30), (85, 30), 45, 2)
+
+    ear_open = engine._estimate_eye_patch_ear(open_eye)
+    ear_closed = engine._estimate_eye_patch_ear(closed_eye)
+    assert ear_open >= 0.27
+    assert ear_closed <= 0.17
+    assert ear_open > ear_closed + 0.12
+

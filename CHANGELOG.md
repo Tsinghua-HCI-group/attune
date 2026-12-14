@@ -2,6 +2,16 @@
 
 All notable iterations and audit improvements to **Attune** are documented here.
 
+## [0.3.0] - 2026-12-14 (Audit Round 2: Vision Pipeline Accuracy, Prolonged Closures & Backpressure)
+### Added
+- **Prolonged Eye Closure (`>= 400 ms`) & Blink Duration Tracking**: `EyeSignalEngine` now tracks `mean_blink_dur_ms`, `prolonged_closures`, individual `ear_baseline_delta`, and exact documented `eye_perclos_definition` (Abe 2023 reproducibility) persisted on every aligned check-in.
+- **Live Eye HUD Upgrades**: Displays live blink rate, mean blink duration, prolonged closure counter, and an inline 1-click Local Privacy Consent Banner when consent has not yet been granted.
+- **Browser Frame Backpressure Guard**: `CameraHudController` skips redundant captures while a frame is still in flight (1.5s safety timeout) to prevent frame queue buildup on slower laptops.
+- **Face Bounding Box EMA Smoothing**: Mild exponential moving average (`alpha = 0.45`) stabilizes the Slide-6 HUD overlay box.
+### Fixed
+- **Post-Standby `dt` Overestimation**: Frame gaps `> 1.5s` (e.g., resuming camera after 15-min standby) now reset `dt` to nominal `0.15s` instead of inflating valid/closed duration by `1.0s`.
+- **OpenCV Eyeglasses & Eyelid Openness Accuracy**: Replaced percentile-capped openness ratio with interior-iris vertical span + Sobel `|dI/dy|` eyelid-edge separation (`0.34` open vs `0.11` closed), and replaced hardcoded closed-eye fallback with anatomical eye-band ROI estimation so eyeglass wearers are no longer falsely flagged as 100% closed.
+
 ## [0.2.0] - 2026-12-14 (Audit Round 1: Consent, Break-Resume Context & Scheduler Integrity)
 ### Added
 - **Explicit Local Eye-Sensing Consent Gate** (`POST /api/consent/eye`, `participants.eye_consent_granted`, `eye_consent_at`): camera sensing is strictly blocked (`camera_phase = "consent_required"`) until the participant grants local privacy consent, and can be revoked anytime with instant buffer reset and optional derived eye-sample purge (Questionnaire PDF p.3).
