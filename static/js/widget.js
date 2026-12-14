@@ -6,11 +6,18 @@
 import { ICONS, escapeHtml, formatDurationTimer, pickText } from "./i18n.js";
 
 export function renderFocusWidget(container, ctx) {
-  const { state, settings, activities, callbacks } = ctx;
+  const { state, settings, activities, agentStages, callbacks } = ctx;
   const lang = settings.language || "bilingual";
   const isRunning = state.status === "running";
   const isPaused = state.status === "paused";
   const isIdle = !state.active_session_id || state.status === "idle";
+
+  // Preserve active typing inside break-resume bookmark input when background updates arrive
+  const activeInput = container.querySelector("#fw-bookmark-input");
+  if (activeInput && document.activeElement === activeInput && isPaused) {
+    updateFocusTimerOnly(container, state, settings);
+    return;
+  }
 
   const camState = getCameraBadge(state, lang);
   const timerStr = formatDurationTimer(state.elapsed_work_sec);
@@ -30,6 +37,31 @@ export function renderFocusWidget(container, ctx) {
 
   const snoozedTag = state.has_snoozed_checkin
     ? `<button type="button" class="status-badge-inline paused clickable-pill" id="fw-btn-resume-snooze" title="Answer snoozed check-in now">${lang === "zh" ? "已稍后 · 点击作答" : "Snoozed · Answer now"}</button>`
+    : "";
+
+  const ownerMismatch =
+    state.active_participant_id &&
+    state.viewing_participant_id &&
+    state.active_participant_id !== state.viewing_participant_id
+      ? `<span class="status-badge-inline paused">${lang === "zh" ? `当前计时归属 ${escapeHtml(state.active_participant_id)}` : `Recording: ${escapeHtml(state.active_participant_id)}`}</span>`
+      : "";
+
+  const showAgentRow = state.activity === "ai_collab" || (state.agent_stage && state.agent_stage !== "none");
+  const agentOptions = (agentStages || [])
+    .map((s) => {
+      const label = lang === "zh" ? s.zh : lang === "en" ? s.en : `${s.en} · ${s.zh}`;
+      return `<option value="${escapeHtml(s.id)}" ${s.id === (state.agent_stage || "none") ? "selected" : ""}>${escapeHtml(label)}</option>`;
+    })
+    .join("");
+  const agentRowHtml = showAgentRow
+    ? `
+      <div class="agent-stage-row">
+        <span class="agent-stage-label">${lang === "zh" ? "AI 协作阶段" : "Agent Stage"}</span>
+        <select class="agent-stage-select" id="fw-agent-stage-select" aria-label="AI agent stage">
+          ${agentOptions}
+        </select>
+      </div>
+    `
     : "";
 
   const breakBookmarkBox = isPaused
@@ -95,11 +127,13 @@ export function renderFocusWidget(container, ctx) {
       </select>
       <span class="activity-chevron">${ICONS.chevronDown}</span>
     </div>
+    ${agentRowHtml}
 
     <div class="timer-block">
       <div class="timer-display" id="fw-timer-display">${timerStr}</div>
       <div class="timer-subtitle">
         ${statusPill}
+        ${ownerMismatch}
         ${snoozedTag}
       </div>
     </div>
@@ -145,8 +179,17 @@ export function renderFocusWidget(container, ctx) {
   `;
 
   container.querySelector("#fw-activity-select").addEventListener("change", (e) => {
-    callbacks.onActivityChange(e.target.value);
+    const nextAct = e.target.value;
+    const nextStage = nextAct === "ai_collab" && (!state.agent_stage || state.agent_stage === "none") ? "prompting" : state.agent_stage;
+    callbacks.onActivityChange(nextAct, nextStage);
   });
+
+  const agentSel = container.querySelector("#fw-agent-stage-select");
+  if (agentSel) {
+    agentSel.addEventListener("change", (e) => {
+      callbacks.onActivityChange(state.activity, e.target.value);
+    });
+  }
 
   container.querySelector("#fw-btn-playpause").addEventListener("click", () => {
     if (isIdle) callbacks.onStartSession();

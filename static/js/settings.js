@@ -4,9 +4,15 @@
 
 import { ICONS, escapeHtml } from "./i18n.js";
 
+let protocolAccordionOpen = false;
+
 export function renderSettingsCard(container, ctx) {
   const { settings, presets, callbacks } = ctx;
   const lang = settings.language || "bilingual";
+  const prevDetails = container.querySelector("#st-protocol-details");
+  if (prevDetails) {
+    protocolAccordionOpen = prevDetails.open;
+  }
 
   const shortPresetLabels = {
     pilot_3_window: lang === "zh" ? "预实验三窗口" : "Pilot 3-Window",
@@ -74,7 +80,7 @@ export function renderSettingsCard(container, ctx) {
       </div>
     </div>
 
-    <details class="protocol-accordion" id="st-protocol-details">
+    <details class="protocol-accordion" id="st-protocol-details" ${protocolAccordionOpen ? "open" : ""}>
       <summary>
         <span>${lang === "zh" ? "预实验协议与研究参数设置" : "Pilot Study Protocol &amp; Controls"}</span>
         <span>${ICONS.chevronDown}</span>
@@ -150,6 +156,13 @@ export function renderSettingsCard(container, ctx) {
   container.querySelector("#st-btn-back").addEventListener("click", () => {
     callbacks.onSwitchWidgetView("focus");
   });
+
+  const detailsEl = container.querySelector("#st-protocol-details");
+  if (detailsEl) {
+    detailsEl.addEventListener("toggle", () => {
+      protocolAccordionOpen = detailsEl.open;
+    });
+  }
 
   const patch = (obj) => callbacks.onUpdateSettings(obj);
 

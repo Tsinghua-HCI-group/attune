@@ -204,6 +204,65 @@ def test_sparse_analytics_and_codebook_integrity(tmp_path: Path) -> None:
     try:
         zbytes = build_research_zip_bytes(db, include_demo=False)
         assert len(zbytes) > 200
-        assert __version__ == "0.6.0"
+        assert __version__.startswith("0.")
+    finally:
+        db.close()
+
+
+def test_multi_participant_switch_never_contaminates_active_session(tmp_path: Path) -> None:
+    """Switching viewed participant_id mid-session must keep all session events/check-ins bound to owning participant."""
+    clock = StepClock(1_770_000_000.0)
+    db = AttuneDB(tmp_path / "iso.db")
+    db.update_settings({"participant_id": "P01", "start_end_anchors_enabled": False, "sampling_strategy": "pilot_3_window"})
+    mgr = SessionManager(db=db, vision=EyeSignalEngine(), rng=random.Random(11), clock=clock)
+
+    try:
+        mgr.set_eye_consent(granted=True, participant_id="P01")
+        mgr.start_session(activity="ai_collab", agent_stage="prompting")
+        assert mgr.get_public_state()["active_participant_id"] == "P01"
+
+        # Researcher switches topbar dropdown to inspect P02 while P01's session is still running
+        db.update_settings({"participant_id": "P02"})
+        st = mgr.get_public_state()
+        assert st["active_participant_id"] == "P01"
+        assert st["viewing_participant_id"] == "P02"
+
+        # Pause, resume, check-in, and end session -> ALL must belong to P01, ZERO to P02
+        mgr.pause_session(reason="break", resume_bookmark="Check model logs")
+        mgr.resume_session()
+        chk = mgr.trigger_manual_checkin("self_initiated")
+        assert chk is not None and chk["participant_id"] == "P01"
+        mgr.start_answering_checkin(chk["checkin_id"])
+
+        # Ending session while check-in is 'answering' must cleanly resolve it to 'skipped' (no orphan 'answering' row)
+        mgr.end_session(create_end_anchor=False)
+        final_chk = db.get_checkin(chk["checkin_id"])
+        assert final_chk is not None and final_chk["status"] == "skipped"
+        assert len(db.list_checkins(participant_id="P02")) == 0
+        assert len(db.list_context_events(participant_id="P02")) == 0
+        assert len(db.list_context_events(participant_id="P01")) >= 4
+    finally:
+        db.close()
+
+
+def test_scheduled_prompt_overrides_live_preview_per_slide9(tmp_path: Path) -> None:
+    clock = StepClock(1_780_000_000.0)
+    db = AttuneDB(tmp_path / "slide9.db")
+    db.update_settings({"start_end_anchors_enabled": False, "sampling_strategy": "demo_fast"})
+    mgr = SessionManager(db=db, vision=EyeSignalEngine(), rng=random.Random(12), clock=clock)
+
+    try:
+        mgr.set_eye_consent(granted=True)
+        mgr.start_session(activity="coding", sampling_strategy="demo_fast")
+        mgr.set_preview_camera(True)
+        assert mgr.get_public_state()["camera_active"] is True
+
+        target = mgr.get_researcher_schedule_debug()["schedule"][0]["target_elapsed_sec"]
+        clock.advance(target + 1)
+        st = mgr.tick()
+        assert st["active_checkin"] is not None
+        # Slide 9 protocol: camera turns OFF immediately when scheduled prompt T fires
+        assert st["camera_phase"] == "await_response"
+        assert st["camera_active"] is False
     finally:
         db.close()

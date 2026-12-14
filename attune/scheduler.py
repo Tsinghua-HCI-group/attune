@@ -48,6 +48,7 @@ class SessionManager:
 
         # In-memory runtime tracking for active session
         self.active_session_id: Optional[str] = None
+        self.active_participant_id: Optional[str] = None
         self.status: str = "idle"  # idle | running | paused
         self.activity: str = "research_writing"
         self.agent_stage: str = "none"
@@ -93,6 +94,7 @@ class SessionManager:
         if not ses:
             return
         self.active_session_id = ses["session_id"]
+        self.active_participant_id = ses["participant_id"]
         self.status = ses["status"]
         self.activity = ses["current_activity"]
         self.agent_stage = ses.get("agent_stage") or "none"
@@ -192,23 +194,32 @@ class SessionManager:
             )
             next_idx += 1
 
-    def _has_eye_consent(self) -> bool:
-        pid = self.db.get_setting("participant_id", "P01")
+    def _session_pid(self) -> str:
+        """Always attribute active session events/check-ins/eye samples to the session's owning participant."""
+        return self.active_participant_id or self.db.get_setting("participant_id", "P01")
+
+    def _has_eye_consent(self, participant_id: Optional[str] = None) -> bool:
+        pid = participant_id or self._session_pid()
         p = self.db.get_participant(pid)
         return bool(p and p.get("eye_consent_granted"))
 
-    def set_eye_consent(self, granted: bool, purge_eye_samples: bool = False) -> Dict[str, Any]:
+    def set_eye_consent(
+        self,
+        granted: bool,
+        purge_eye_samples: bool = False,
+        participant_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
         with self._lock:
-            pid = self.db.get_setting("participant_id", "P01")
+            pid = participant_id or self.db.get_setting("participant_id", "P01")
             res = self.db.set_participant_eye_consent(pid, granted=granted, purge_eye_samples=purge_eye_samples)
             self.db.add_context_event(
                 participant_id=pid,
-                session_id=self.active_session_id,
-                elapsed_work_sec=self.active_elapsed_sec,
+                session_id=self.active_session_id if pid == self.active_participant_id else None,
+                elapsed_work_sec=self.active_elapsed_sec if pid == self.active_participant_id else 0.0,
                 event_type="eye_consent_granted" if granted else "eye_consent_revoked",
                 payload={"purged_eye_samples": res.get("purged_eye_samples", 0)},
             )
-            if not granted:
+            if not granted and pid == self._session_pid():
                 self.preview_camera_requested = False
                 self.vision.reset_buffer()
             self._recompute_camera_phase()
@@ -258,6 +269,7 @@ class SessionManager:
                 agent_stage=agent_stage,
             )
             self.active_session_id = ses["session_id"]
+            self.active_participant_id = pid
             self.status = "running"
             self.activity = activity
             self.agent_stage = agent_stage
@@ -328,7 +340,7 @@ class SessionManager:
                 last_pause_reason=self.last_pause_reason,
                 last_resume_bookmark=self.last_resume_bookmark,
             )
-            pid = self.db.get_setting("participant_id", "P01")
+            pid = self._session_pid()
             self.db.add_context_event(
                 participant_id=pid,
                 session_id=self.active_session_id,
@@ -375,7 +387,7 @@ class SessionManager:
                 active_duration_sec=round(self.active_elapsed_sec, 2),
                 paused_duration_sec=round(self.paused_elapsed_sec, 2),
             )
-            pid = self.db.get_setting("participant_id", "P01")
+            pid = self._session_pid()
             self.db.add_context_event(
                 participant_id=pid,
                 session_id=self.active_session_id,
@@ -401,10 +413,10 @@ class SessionManager:
             elapsed = self.active_elapsed_sec
             paused = self.paused_elapsed_sec
             settings = self.db.get_settings()
-            pid = settings["participant_id"]
+            pid = self._session_pid()
 
-            # Retain completed samples; do not force catch-up prompts (PPTX Slide 8)
-            if self.active_checkin and self.active_checkin["status"] in ("pending", "snoozed"):
+            # Retain completed samples; close any unsubmitted pending/snoozed/answering prompt cleanly
+            if self.active_checkin and self.active_checkin["status"] in ("pending", "snoozed", "answering"):
                 self.db.submit_checkin(self.active_checkin["checkin_id"], {"status": "skipped"})
 
             self.db.update_session(
@@ -442,6 +454,7 @@ class SessionManager:
                 )
 
             self.active_session_id = None
+            self.active_participant_id = None
             self.status = "idle"
             self.active_elapsed_sec = 0.0
             self.paused_elapsed_sec = 0.0
@@ -475,7 +488,7 @@ class SessionManager:
                     current_activity=self.activity,
                     agent_stage=self.agent_stage,
                 )
-                pid = self.db.get_setting("participant_id", "P01")
+                pid = self._session_pid()
                 self.db.add_context_event(
                     participant_id=pid,
                     session_id=self.active_session_id,
@@ -510,10 +523,14 @@ class SessionManager:
         if not self.active_session_id:
             return None
         settings = self.db.get_settings()
-        pid = settings["participant_id"]
+        pid = self._session_pid()
         preset = self._get_preset()
 
-        cam_enabled = bool(settings.get("eye_signals_enabled", True)) and self._has_eye_consent()
+        # On scheduled prompts, pause live preview so Slide 9 protocol (camera OFF at prompt T) is strictly honored
+        if trigger_type.startswith("scheduled_") or trigger_type == "random":
+            self.preview_camera_requested = False
+
+        cam_enabled = bool(settings.get("eye_signals_enabled", True)) and self._has_eye_consent(pid)
         eye_summary = self.vision.summarize_pre_prompt(
             prompt_ts_s=self.clock(),
             primary_window_sec=float(preset.pre_prompt_primary_sec),
@@ -589,7 +606,7 @@ class SessionManager:
                 return {"logged": False, "reason": "work_context_disabled"}
             if self.active_session_id:
                 self._advance_clock()
-            pid = settings["participant_id"]
+            pid = self._session_pid()
             evt = self.db.add_context_event(
                 participant_id=pid,
                 session_id=self.active_session_id,
@@ -678,7 +695,7 @@ class SessionManager:
             snz_iso = datetime.fromtimestamp(self.clock(), tz=timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
             updated = self.db.mark_checkin_snoozed(checkin_id, now_iso=snz_iso)
             self.active_checkin = updated or {**self.active_checkin, "status": "snoozed"}
-            pid = self.db.get_setting("participant_id", "P01")
+            pid = self._session_pid()
             self.db.add_context_event(
                 participant_id=pid,
                 session_id=self.active_session_id,
@@ -849,7 +866,7 @@ class SessionManager:
         if not self.active_session_id and self.camera_phase != "live_preview":
             return
         self._last_persisted_eye_s = now_s
-        pid = self.db.get_setting("participant_id", "P01")
+        pid = self._session_pid()
         cid = self.active_checkin["checkin_id"] if self.active_checkin else None
         self.db.add_eye_sample(
             participant_id=pid,
@@ -881,6 +898,8 @@ class SessionManager:
                 visible_checkin = self.active_checkin
             return {
                 "active_session_id": self.active_session_id,
+                "active_participant_id": self.active_participant_id,
+                "viewing_participant_id": settings.get("participant_id", "P01"),
                 "status": self.status,
                 "activity": self.activity,
                 "agent_stage": self.agent_stage,

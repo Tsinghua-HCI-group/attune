@@ -470,7 +470,7 @@ class AttuneApp:
     def _handle_calibration_completion(self, tel: Dict[str, Any]) -> None:
         meta = tel.get("calibration_completed")
         if meta:
-            pid = self.db.get_setting("participant_id", "P01")
+            pid = self.manager._session_pid()
             self.db.update_participant_calibration(
                 participant_id=pid,
                 ear_baseline=meta["ear_baseline"],

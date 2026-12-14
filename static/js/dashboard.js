@@ -266,7 +266,7 @@ export function renderTimetablePanel(container, ctx) {
 }
 
 export function renderStudyPanel(container, ctx) {
-  const { profile, studyOverview, recentCheckins, settings, callbacks } = ctx;
+  const { profile, studyOverview, recentCheckins, recentContextEvents, settings, callbacks } = ctx;
   const f = (profile && profile.feasibility) || {};
 
   const cohortCards = ((studyOverview && studyOverview.cohort) || [])
@@ -438,6 +438,45 @@ export function renderStudyPanel(container, ctx) {
           </thead>
           <tbody>
             ${checkinRows || `<tr><td colspan="9" style="text-align:center;color:var(--ink-muted);padding:18px;">No check-ins recorded yet.</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="panel-card">
+      <div class="panel-header">
+        <div>
+          <h3 class="panel-title">Work Context &amp; Breakpoint Event Stream</h3>
+          <p class="panel-subtitle">Privacy-safe behavioral timestamps: task switches, AI agent waiting, breaks, snoozes, consent changes, and cadence counts (zero text/screen capture).</p>
+        </div>
+      </div>
+      <div class="data-table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Time (UTC)</th>
+              <th>Event Type</th>
+              <th>Elapsed</th>
+              <th>Metadata</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${
+              (recentContextEvents || [])
+                .slice(0, 15)
+                .map(
+                  (ev) => `
+                  <tr>
+                    <td>${escapeHtml((ev.timestamp_iso || "").slice(11, 19))}</td>
+                    <td><span class="coverage-tag">${escapeHtml(ev.event_type)}</span></td>
+                    <td>${Math.round((ev.elapsed_work_sec || 0) / 60)}m</td>
+                    <td style="font-family:var(--font-mono);font-size:11px;color:var(--ink-secondary);">${escapeHtml(JSON.stringify(ev.payload || {}))}</td>
+                  </tr>
+                `
+                )
+                .join("") ||
+              `<tr><td colspan="4" style="text-align:center;color:var(--ink-muted);padding:16px;">No context events recorded yet.</td></tr>`
+            }
           </tbody>
         </table>
       </div>

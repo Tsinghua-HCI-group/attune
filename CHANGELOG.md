@@ -2,6 +2,17 @@
 
 All notable iterations and audit improvements to **Attune** are documented here.
 
+## [0.7.0] - 2026-12-14 (Audit Round 6: Multi-Participant Isolation, AI Agent Stage & UI State Stability)
+### Added
+- **AI Collaboration Agent Stage Selector** (`static/js/widget.js`, `static/css/widget.css`): displays a clean inline `Agent Stage` selector (`Solo / Prompting / Waiting for AI agent / Reviewing AI output`) whenever `AI Collaboration` is active or an agent stage is set (Questionnaire PDF pp.2–3).
+- **Work Context & Breakpoint Event Stream** (`static/js/dashboard.js`): live inspectable table of privacy-safe behavioral events (`session_start`, `activity_change`, `agent_waiting`, `break_start/end`, `checkin_snoozed`, `input_cadence`) inside the Pilot Study tab.
+- **Active vs Viewing Participant Indicator**: Focus Widget displays a subtle `Recording: P01` badge if a researcher switches the dashboard viewer to another participant while a session is running.
+### Fixed
+- **Cross-Participant Contamination Bug**: `SessionManager` now binds `active_participant_id` when starting/restoring a session so switching the viewed participant in settings/topbar mid-session can never misattribute check-ins, context events, eye samples, or calibrations to the wrong participant.
+- **Orphaned `"answering"` Check-in Cleanup**: ending a session while a check-in is mid-answer now resolves it cleanly to `"skipped"` instead of leaving an orphaned `"answering"` row in SQLite.
+- **Slide 9 Protocol Guarantee**: firing a scheduled prompt automatically pauses `live_preview` so the camera immediately turns OFF (`await_response`) at prompt timestamp `T`.
+- **UI Re-render Stability**: preserved `<details id="st-protocol-details">` open state across Settings toggles, prevented background ticks from clobbering active typing in `#fw-bookmark-input`, and routed the `C` keyboard shortcut through the consent-checked `onStartCalibration` flow.
+
 ## [0.6.0] - 2026-12-14 (Audit Round 5: Restart Recovery, Legacy Migration & Final E2E Hardening)
 ### Added
 - **Unified Version Single-Source-of-Truth**: `attune/__init__.py` (`0.6.0`) now drives `/api/health`, `/api/bootstrap`, and the Studio UI header badge.

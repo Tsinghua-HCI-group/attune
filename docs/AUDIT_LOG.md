@@ -81,3 +81,17 @@ This document records systematic engineering, psychometric, privacy, vision-pipe
 - **Static Checks**: `py_compile` across all Python modules + `node --check` across all 11 ES modules -> 0 syntax errors.
 - **Automated Tests**: `pytest -v` -> **20 passed**, 0 warnings.
 - **Headless Chrome E2E**: Full interactive verification of Consent Gate, Break-Resume Bookmark, Persistent Snooze + Click-to-Reopen, Q1/Q2/Q3 + per-item RTs, LOSO CV & Recent Sessions, Cohort Variance Decomposition, Research ZIP + Codebook download, and Eye HUD prolonged-closure metrics -> 0 runtime errors.
+
+---
+
+## Round 6 Audit (`v0.7.0`) — Multi-Participant Isolation, AI Agent Stage & Frontend Re-Render Stability
+### Findings Identified
+1. **Cross-Participant Session Contamination Bug**: `SessionManager` read `settings["participant_id"]` dynamically during `pause/resume/end/check-in/eye-sample/calibration`; switching the topbar viewer to inspect another participant mid-session misattributed live events to the viewed participant.
+2. **Orphaned `"answering"` Rows on Session End**: `end_session()` only closed `"pending"` / `"snoozed"` check-ins, leaving an in-progress `"answering"` prompt permanently stuck if the user stopped the session before clicking Done.
+3. **Slide 9 Camera-Off Override by Preview**: If `preview_camera_requested` was on when a scheduled prompt fired, `camera_phase` stayed `live_preview` instead of switching OFF (`await_response`).
+4. **UI Re-Render Friction & Shortcut Bypass**: Toggling any option inside Settings collapsed the `<details>` accordion; background updates could clobber active typing in `#fw-bookmark-input`; pressing `C` in Eye HUD bypassed the consent gate check.
+5. **Unexposed `agent_stage` & Context Event Stream**: `AGENT_STAGES` existed in backend config & DB schema (Questionnaire PDF p.2–3), but had no Focus Widget selector and no visible event stream in the Study tab.
+
+### Changes & Verification
+- Added `active_participant_id` locking across `SessionManager` & calibration completion; resolved `"answering"` rows on `end_session()`; paused `live_preview` on scheduled prompts; preserved Settings accordion & bookmark input focus; routed `C` shortcut through `onStartCalibration`; added inline `Agent Stage` selector and `Work Context & Breakpoint Event Stream` panel.
+- **Result**: `pytest -v` -> **22 passed**, 0 warnings (added `test_multi_participant_switch_never_contaminates_active_session` & `test_scheduled_prompt_overrides_live_preview_per_slide9`).

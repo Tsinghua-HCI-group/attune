@@ -14,9 +14,10 @@ import { renderSettingsCard } from "./settings.js";
 import { renderFocusWidget, updateFocusTimerOnly } from "./widget.js";
 
 const store = {
-  version: "0.6.0",
+  version: "0.7.0",
   settings: {},
   activities: [],
+  agentStages: [],
   presets: {},
   participants: [],
   state: {},
@@ -24,6 +25,7 @@ const store = {
   profile: null,
   studyOverview: null,
   recentCheckins: [],
+  recentContextEvents: [],
   pvtRuns: [],
   activeWidgetView: "focus", // focus | checkin | insights | settings
   activeStudioTab: "timetable", // timetable | camera | pvt | study
@@ -346,17 +348,19 @@ async function handleClearDemo() {
 
 async function refreshAnalytics() {
   const pid = store.settings.participant_id || "P01";
-  const [mini, prof, overview, checkinsRes, pvtRes] = await Promise.all([
+  const [mini, prof, overview, checkinsRes, eventsRes, pvtRes] = await Promise.all([
     api.getMiniInsights(pid),
     api.getPersonalProfile(pid),
     api.getStudyOverview(),
     api.listCheckins(pid),
+    api.listContextEvents(pid),
     api.listPvtRuns(pid),
   ]);
   store.miniInsights = mini;
   store.profile = prof;
   store.studyOverview = overview;
   store.recentCheckins = checkinsRes.checkins || [];
+  store.recentContextEvents = eventsRes.events || [];
   store.pvtRuns = pvtRes.pvt_runs || [];
   pvtCtrl.setHistory(store.pvtRuns);
   renderWorkspacePanels();
@@ -368,11 +372,12 @@ function getWidgetCtx() {
     state: store.state,
     settings: store.settings,
     activities: store.activities,
+    agentStages: store.agentStages,
     presets: store.presets,
     miniInsights: store.miniInsights,
     callbacks: {
-      onActivityChange: async (activity) => {
-        store.state = await api.setActivity(activity);
+      onActivityChange: async (activity, agentStage) => {
+        store.state = await api.setActivity(activity, agentStage);
         renderAllWidget();
       },
       onStartSession: () =>
@@ -505,6 +510,7 @@ function renderWorkspacePanels() {
     profile: store.profile,
     studyOverview: store.studyOverview,
     recentCheckins: store.recentCheckins,
+    recentContextEvents: store.recentContextEvents,
     settings: store.settings,
     callbacks: {
       onSeedDemo: handleSeedDemo,
@@ -635,7 +641,7 @@ function bindGlobalEvents() {
       (e.key === "c" || e.key === "C") &&
       !["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName)
     ) {
-      api.startCalibration(3.0).then(() => showToast("Recalibrating EAR baseline (3s)…")).catch(() => {});
+      cameraCtrl.callbacks.onStartCalibration();
     }
   });
 }
@@ -648,6 +654,7 @@ async function init() {
   store.version = boot.version || store.version;
   store.settings = boot.settings;
   store.activities = boot.activities;
+  store.agentStages = boot.agent_stages || [];
   store.presets = boot.sampling_presets;
   store.participants = boot.participants;
   store.state = boot.state;
