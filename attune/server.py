@@ -32,6 +32,8 @@ from .config import (
 from .db import AttuneDB
 from .demo_seed import seed_pilot_demo_data
 from .scheduler import SessionManager
+from .earth import Earth
+from .earth_web import install as install_earth
 from .vision import EyeSignalEngine
 
 logger = logging.getLogger("attune.server")
@@ -77,8 +79,10 @@ class AttuneApp:
         db_path: Path | str = DEFAULT_DB_PATH,
         enable_native_camera: bool = False,
         tick_interval_sec: float = 1.0,
+        earth_demo: bool = False,
     ) -> None:
         self.db = AttuneDB(db_path=db_path)
+        self.earth = Earth(self.db, demo=earth_demo)
         settings = self.db.get_settings()
         self.vision = EyeSignalEngine(
             ear_baseline=settings.get("ear_default_baseline", 0.31),
@@ -118,6 +122,7 @@ class AttuneApp:
     async def _ticker_loop(self) -> None:
         try:
             while True:
+                self.earth.tick()
                 state = self.manager.tick()
                 await self.broadcast({"type": "tick", "data": state})
                 await asyncio.sleep(self.tick_interval_sec)
@@ -173,6 +178,7 @@ class AttuneApp:
             await asyncio.gather(*self._bg_tasks, return_exceptions=True)
         for ws in list(self._ws_clients):
             await ws.close()
+        self.earth.shutdown()
         self.db.close()
 
     def build_web_app(self) -> web.Application:
@@ -182,6 +188,8 @@ class AttuneApp:
         )
         app.on_startup.append(self._on_startup)
         app.on_cleanup.append(self._on_cleanup)
+
+        install_earth(app, self.earth)
 
         # API routes
         app.router.add_get("/api/health", self.handle_health)
@@ -244,7 +252,8 @@ class AttuneApp:
     # ---------------- Handlers ----------------
 
     async def handle_index(self, request: web.Request) -> web.StreamResponse:
-        return web.FileResponse(STATIC_DIR / "index.html")
+        page = "index.html" if request.query.get("mode") == "studio" else "earth.html"
+        return web.FileResponse(STATIC_DIR / page)
 
     async def handle_health(self, request: web.Request) -> web.Response:
         return web.json_response(
@@ -360,6 +369,13 @@ class AttuneApp:
         body = await _read_json_dict(request)
         granted = bool(body.get("granted", False))
         purge = bool(body.get("purge_eye_samples", False))
+        if not granted:
+            self.earth.disconnect("Camera permission revoked")
+            if purge:
+                with self.earth.sql:
+                    self.earth.sql.execute("""DELETE FROM earth_eyes WHERE session_id IN
+                        (SELECT session_id FROM earth_sessions WHERE participant_id=?)""",
+                        (self.db.get_setting("participant_id"),))
         res = self.manager.set_eye_consent(granted=granted, purge_eye_samples=purge)
         return web.json_response(res)
 
@@ -609,11 +625,13 @@ def create_app(
     db_path: Path | str = DEFAULT_DB_PATH,
     enable_native_camera: bool = False,
     tick_interval_sec: float = 1.0,
+    earth_demo: bool = False,
 ) -> web.Application:
     attune_app = AttuneApp(
         db_path=db_path,
         enable_native_camera=enable_native_camera,
         tick_interval_sec=tick_interval_sec,
+        earth_demo=earth_demo,
     )
     web_app = attune_app.build_web_app()
     web_app[ATTUNE_APP_KEY] = attune_app

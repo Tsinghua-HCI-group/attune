@@ -28,13 +28,21 @@ Attune is an end-to-end, local-first prototype implementing the **Attune Work Se
 ## Quick Start
 
 ```bash
-cd attune
+python3 -m pip install -r requirements.txt
 python3 run.py --port 8765
 ```
 
-Open:
-- **Full Study Studio + Docked Widget**: `http://127.0.0.1:8765/`
-- **Compact Floating PC Widget Mode**: `http://127.0.0.1:8765/?mode=widget`
+- [Earth Edition](http://127.0.0.1:8765/) opens the English focus timer. Choose a task and duration, then choose camera preview or timer only. Use **Float** during work to open a synchronized window. Browsers without Document Picture-in-Picture use a popup, which may sit behind other windows.
+- [Widget](http://127.0.0.1:8765/?mode=widget) opens the same timer in a separate tab.
+- [Study Studio](http://127.0.0.1:8765/?mode=studio) retains the original research dashboard and study features described above.
+
+### Earth Edition
+
+The local server keeps time across tabs. Pause freezes the timer and keeps an authorized camera running. Turn it off from Camera. Resume never reopens it. Preview frames are processed in memory. During a camera session, SQLite stores derived eye measurements and idle duration (desktop on X11, page activity otherwise). Timer-only sessions generate no eye samples. History provides per-session JSON export. Session titles, notes and labels persist locally. Automatic eye sample deletion is off by default. Configure retention, the daily goal, planet thresholds and optional Q3 frequency in `attune/earth.py`.
+
+**Ask AI** uses Ollama on 127.0.0.1 port 11434. Install a local model and start Ollama to use it. Set `ATTUNE_OLLAMA_MODEL` to select a model, otherwise the first installed model is used. Check-ins appear only while waiting for a reply. Attune stores ratings and timestamps without saving the conversation.
+
+For an isolated walkthrough, run `python3 run.py --earth-demo`. This uses a temporary database, time controls and a simulated assistant. The camera still requires permission and real input. Demo sessions cannot be exported.
 
 Optional flags:
 ```bash

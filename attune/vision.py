@@ -94,6 +94,7 @@ class EyeSignalEngine:
         ear_closure_ratio: float = 0.72,
         exclude_short_blinks: bool = False,
         max_buffer_sec: float = 360.0,
+        require_both_eyes: bool = False,
     ) -> None:
         self._lock = threading.RLock()
         self.ear_baseline = float(ear_baseline)
@@ -101,6 +102,7 @@ class EyeSignalEngine:
         self.closure_threshold = round(self.ear_baseline * self.ear_closure_ratio, 4)
         self.exclude_short_blinks = bool(exclude_short_blinks)
         self.max_buffer_sec = float(max_buffer_sec)
+        self.require_both_eyes = require_both_eyes
 
         self._buffer: Deque[FrameObservation] = deque()
         self._last_ts_s: Optional[float] = None
@@ -305,6 +307,8 @@ class EyeSignalEngine:
 
         left_pts_px = [(lms[i].x * w, lms[i].y * h) for i in MP_LEFT_EYE]
         right_pts_px = [(lms[i].x * w, lms[i].y * h) for i in MP_RIGHT_EYE]
+        if self.require_both_eyes and any(euclidean_dist(eye[0], eye[3]) < 1 for eye in (left_pts_px, right_pts_px)):
+            return self.record_observation(None, None, False, False, phase=phase, timestamp_s=timestamp_s)
         ear_l = compute_ear_from_6_points(left_pts_px)
         ear_r = compute_ear_from_6_points(right_pts_px)
 
@@ -439,6 +443,10 @@ class EyeSignalEngine:
 
         le = pick_eye(left_eyes)
         re = pick_eye(right_eyes)
+
+        if self.require_both_eyes and (le is None or re is None):
+            return self.record_observation(None, None, False, False, phase=phase,
+                                           timestamp_s=timestamp_s, overlay={"face_box": face_box})
 
         eye_pts_l: List[List[float]] = []
         eye_pts_r: List[List[float]] = []

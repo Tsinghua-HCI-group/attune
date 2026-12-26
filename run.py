@@ -8,6 +8,7 @@ import logging
 import shutil
 import subprocess
 import sys
+import tempfile
 import webbrowser
 from pathlib import Path
 
@@ -26,7 +27,7 @@ def _launch_desktop_widget(url: str) -> None:
         if exe:
             try:
                 subprocess.Popen(
-                    [exe, f"--app={widget_url}", "--window-size=400,520"],
+                    [exe, f"--app={widget_url}", "--window-size=510,660"],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
@@ -46,11 +47,14 @@ def main() -> None:
     parser.add_argument("--seed-demo", action="store_true", help="Seed realistic 6-participant pilot demo data")
     parser.add_argument("--native-camera", action="store_true", help="Enable direct OpenCV webcam worker thread")
     parser.add_argument("--open-widget", action="store_true", help="Auto-launch compact desktop widget window")
+    parser.add_argument("--earth-demo", action="store_true", help="Temporary Earth demo with adjustable time and example AI replies")
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="[%(asctime)s] %(levelname)s %(name)s: %(message)s")
 
-    app = create_app(db_path=Path(args.db), enable_native_camera=args.native_camera)
+    demo_dir = tempfile.TemporaryDirectory() if args.earth_demo else None
+    db_path = Path(demo_dir.name) / "demo.db" if demo_dir else Path(args.db)
+    app = create_app(db_path=db_path, enable_native_camera=args.native_camera, earth_demo=args.earth_demo)
     if args.seed_demo:
         res = seed_pilot_demo_data(app[ATTUNE_APP_KEY].db)
         print(f"Seeded pilot demo dataset: {res}")
@@ -58,16 +62,21 @@ def main() -> None:
     url = f"http://{args.host}:{args.port}"
     print("=" * 64)
     print(f"  Attune.  Local server running at {url}")
+    print(f"  Research Studio:     {url}/?mode=studio")
     print(f"  Compact Widget Mode: {url}/?mode=widget")
-    print(f"  Full Study Studio:   {url}/")
-    print(f"  Database (local):    {args.db}")
+    print(f"  Earth Edition:       {url}/")
+    print(f"  Database (local):    {db_path}")
     print(f"  Vision Backend:      {app[ATTUNE_APP_KEY].vision.algorithm}")
     print("=" * 64)
 
     if args.open_widget:
         _launch_desktop_widget(url)
 
-    web.run_app(app, host=args.host, port=args.port, print=None)
+    try:
+        web.run_app(app, host=args.host, port=args.port, print=None)
+    finally:
+        if demo_dir:
+            demo_dir.cleanup()
 
 
 if __name__ == "__main__":

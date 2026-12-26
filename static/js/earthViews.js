@@ -1,0 +1,359 @@
+import { ICONS, escapeHtml as esc, formatDurationTimer } from "./i18n.js";
+
+export const time = (ms) => formatDurationTimer(Math.ceil(ms / 1000));
+export const duration = (ms) => {
+  const minutes = Math.floor(ms / 60000);
+  if (!minutes) return ms ? time(ms) : "0 min";
+  return minutes < 60 ? minutes + " min" : Math.floor(minutes / 60) + "h " + (minutes % 60) + "m";
+};
+const date = (ms) => new Date(ms).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+const clock = (ms) => new Date(ms).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+export const button = (action, text, style = "", props = "") =>
+  `<button type="button" data-action="${action}" class="${style}" ${props}>${text}</button>`;
+export const close = button("dismiss", ICONS.close, "round", 'aria-label="Close"');
+const art = {
+  Night: [75, 40, 57, 56],
+  Rocket: [156, 38, 43, 59],
+  Dock: [222, 49, 60, 39],
+  Star: [296, 39, 59, 58],
+  Dune: [373, 41, 53, 54],
+  Ice: [522, 39, 51, 57],
+  Saturn: [447, 46, 53, 46],
+};
+export function sprite(name) {
+  if (name === "Earth") return '<img class="art Earth" alt="" src="/static/earth-day.png">';
+  return `<svg class="art ${name}" aria-hidden="true" viewBox="${art[name].join(" ")}">
+    <image href="/static/earth-sprites.png" width="1150" height="148"/></svg>`;
+}
+
+function planet(paused = false) {
+  return `<span class="orbit ${paused ? "night" : ""}">
+    <svg class="ring" viewBox="0 0 120 120" aria-hidden="true">
+      <circle cx="60" cy="60" r="57.9" stroke="#cddfe8" />
+      <circle class="arc" cx="60" cy="60" r="57.9" pathLength="1" stroke="#21c796"
+        stroke-linecap="round" transform="rotate(-90 60 60)" />
+    </svg>
+    <span class="globe">${sprite("Earth")}${sprite("Night")}</span>
+    ${sprite("Dock")}
+    <span class="flight">${sprite("Rocket")}</span>
+  </span>`;
+}
+
+export function shell(page, content, status = "") {
+  return `<section class="shell glass">
+    <header>
+      <div class="brand"><svg width="30" height="26" viewBox="0 0 30 26"><path d="M2 14 C7 14 7 3 11 3 S16 22 20 22 S24 11 28 11" stroke="#006ae0" stroke-width="3.6" fill="none" stroke-linecap="round"/></svg>Attune</div>
+      <nav>${["Focus", "History", "Universe", "Camera"]
+        .map((name) => button(name, name, name === page ? "active" : ""))
+        .join("")}</nav>
+      <div class="window">${status}${button("mini", ICONS.minus, "round", 'aria-label="Minimize"')}
+      ${button("close", ICONS.close, "round", 'aria-label="Close Attune"')}</div>
+    </header>${content}</section>`;
+}
+
+function days(state) {
+  return Array.from({ length: 7 }, (_, index) => {
+    const day = new Date(state.now);
+    day.setDate(day.getDate() + index - 6);
+    const sessions = state.history.filter(
+      (s) => new Date(s.started_ms).toDateString() === day.toDateString(),
+    );
+    return {
+      day,
+      sessions,
+      active: sessions.reduce((sum, s) => sum + s.active_ms, 0),
+      count: sessions.filter((s) => s.star).length,
+    };
+  });
+}
+
+function row(s, full = false) {
+  return button(
+    "review",
+    `<i></i><span class="clip">${esc(s.task)}</span>
+    ${full ? `<small>${s.is_demo ? "Demo · " : ""}${s.status} · ${date(s.started_ms)}</small>` : ""}
+    <small>${clock(s.started_ms)}</small><b>${duration(s.active_ms)}</b>`,
+    "session-row",
+    `data-id="${s.session_id}"`,
+  );
+}
+
+export function home(state, plan) {
+  const week = days(state);
+  const today = week[6];
+  const total = week.reduce((sum, d) => sum + d.active, 0);
+  const max = Math.max(...week.map((d) => d.active), 1);
+  const tasks = [
+    ...new Set([
+      plan.task,
+      "Literature review",
+      "Outline chapter",
+      "Paper review",
+      "Methods",
+      "Writing",
+      "Coding",
+      "Data analysis",
+      ...state.history.slice(0, 5).map((s) => s.task),
+    ]),
+  ];
+  return shell(
+    "Focus",
+    `<div class="columns">
+    <section class="card plan">
+      <label class="task" title="${esc(plan.task)}">
+        <select id="task" aria-label="Choose a task">${tasks
+          .map((task) => `<option value="${esc(task)}">${esc(task)}</option>`)
+          .join("")}<option value="">Custom task…</option></select>
+        ${ICONS.chevronDown}
+      </label>
+      <div class="choose">${button("minus", "−", "round", 'aria-label="Decrease duration"')}${planet()}
+        ${button("plus", "+", "round", 'aria-label="Increase duration"')}</div>
+      <strong class="minutes">${plan.minutes} min</strong>
+      <div class="presets">${[25, 45, 60].map((n) => button("preset", n + " min", plan.minutes === n ? "selected" : "", `data-min="${n}"`)).join("")}
+        ${button("custom", "Custom", [25, 45, 60].includes(plan.minutes) ? "" : "selected")}</div>
+      <div class="mode">${button("mode", ICONS.camera + (plan.camera ? "Camera on throughout" : "Timer only"), "link", `aria-pressed="${plan.camera}"`)}
+        ${button("details", "Details", "link")}</div>
+      ${button("start", ICONS.play + "Start focus", "primary")}
+    </section>
+    <section class="summary">
+      <div class="card today"><div><small>Today</small><strong>${duration(today.active)}</strong></div>
+        <div class="right">${today.count} of ${state.goal} sessions<div class="segments">
+        ${Array.from({ length: state.goal }, (_, i) => `<i class="${i < today.count ? "filled" : ""}"></i>`).join("")}</div></div></div>
+      <div class="card week"><div class="pair"><b>Last 7 days</b><small>${date(week[0].day)} – ${date(today.day)}</small></div>
+        <div class="pair"><strong>${duration(total)}</strong><small class="right">${week.reduce((n, d) => n + d.count, 0)} sessions</small></div>
+        <div class="bars">${week.map((d) => `<div title="${date(d.day)} · ${duration(d.active)}"><div><i style="height:${(100 * d.active) / max}%"></i></div>${"SMTWTFS"[d.day.getDay()]}</div>`).join("")}</div></div>
+      <div class="card recent"><div class="pair"><b>Recent sessions</b>${button("History", "View all", "link")}</div>
+        ${state.history
+          .slice(0, 2)
+          .map((s) => row(s))
+          .join("")}</div>
+    </section>
+  </div>`,
+  );
+}
+
+const status = (camera) =>
+  button(
+    "Camera",
+    `<i class="indicator ${camera ? "on" : ""}"></i>Camera ${camera ? "on" : "off"}`,
+    "link camera",
+  );
+export function widget(state, compact, panel) {
+  const s = state.session;
+  const paused = s.status === "paused";
+  const task = esc(s.task);
+  const timer = '<strong class="timer"></strong>';
+  const toggle = button(
+    "collapse",
+    planet(paused),
+    "toggle",
+    `aria-label="${compact ? "Expand" : "Collapse"} widget"`,
+  );
+  if (compact) return `<div class="compact">${toggle}${button("collapse", timer, "glass")}</div>`;
+  const actions = paused
+    ? button("resume", ICONS.play + "Resume", "primary")
+    : button("pause", ICONS.pause + "Pause", "primary");
+  const tools = paused ? "" : button("refocus", "↶ &nbsp;Refocus") + button("mark", "▱ &nbsp;Mark");
+  return `<div class="float">
+    <section class="glass widget ${paused ? "paused" : ""}">
+      ${toggle}
+      <div class="reading">
+        <b title="${task}" class="clip">${paused ? "Paused" : task}</b>
+        ${timer}
+        ${paused ? (s.note ? `<small class="clip" title="${esc(s.note)}">Next: ${esc(s.note)}</small>` : "") : status(state.camera)}
+        ${actions}
+      </div>
+      <div class="side">${button("collapse", ICONS.chevronDown, "round", 'aria-label="Collapse"')}
+        ${paused ? status(state.camera) : ""}${tools}${button("stop", ICONS.stop + "Stop")}</div>
+    </section>
+    ${support(s, panel)}
+    <div class="utilities">
+      ${window === window.top && !window.opener ? button("pop", "↗ Float", "link") : ""}${button("note", "Next step", "link")}
+      ${paused ? "" : button("assistant", ICONS.chat + "Ask AI", "link")}${button("History", "History", "link")}
+    </div></div>`;
+}
+
+function support(s, panel) {
+  let body = "";
+  if (s.status === "paused") {
+    body = s.reason
+      ? "<h3>Reason saved</h3><p>Added to your timeline.</p>"
+      : `<h3>Paused</h3><p>Add a reason if you like</p>
+      <div class="choices">${["Tired", "Distracted", "Interrupted", "Other"].map((label) => button("reason", label)).join("")}</div>`;
+    return `<div class="glass support">${body}${button("resume", "Resume", "primary")}</div>`;
+  }
+  if (s.refocus) {
+    return `<div class="glass support">
+      <div class="micro"><div id="countdown"></div><div><h3 class="clip">${esc(s.refocus.label)}</h3>
+      <p class="clip">${esc(s.task)}</p></div></div>
+      <div id="during">${button("exit", "✓ Finish", "primary")}${button("exit", "Skip")}</div>
+      <div id="after" hidden>${button("exit", "Continue", "primary")}${button("retry", "Retry")}${button("exit", "Exit")}</div>
+      ${button("pause", "Pause session", "link")}</div>`;
+  }
+  if (!panel) return "";
+  const head = (label) =>
+    `<div class="pair"><strong class="right">${label}</strong>${button("hide", ICONS.close, "round", 'aria-label="Close"')}</div>`;
+  if (panel === "mark") {
+    body = `${head("Memory Mark")}<h2>How were you feeling?</h2>
+      <div class="choices">${["In focus", "Drifting", "Tired", "Stuck"].map((label) => button("tag", label)).join("")}</div>
+      <p>Choose a tag to save this moment.</p>`;
+  } else if (panel === "refocus") {
+    body = `${head("Refocus")}<h3 class="clip">Back to ${esc(s.task)}</h3>
+      <p>Choose one small step for 30 seconds.</p>
+      <div class="choices">${["One sentence", "One paragraph", "One idea", "Custom…"].map((t) => button("step", t)).join("")}</div>`;
+  } else {
+    body = `${head("Mark saved")}<h3>${esc(panel)}</h3><p>Added to your timeline.</p>
+      ${panel === "Tired" ? button("pause", "Take a break", "primary") : panel === "In focus" ? "" : button("refocus", "Try 30 seconds", "primary")}
+      ${button("hide", "Keep working")}`;
+  }
+  return `<div class="glass support">${body}</div>`;
+}
+
+const stars = (n) => `<span class="reward">${sprite("Star")}${n} star${n === 1 ? "" : "s"}</span>`;
+export function universe(state) {
+  const entries = Object.entries(state.planets);
+  const next = entries.find(([, limit]) => state.stars < limit);
+  return shell(
+    "Universe",
+    `<section class="card universe">
+    <div class="pair"><h1>My universe</h1>${stars(state.stars)}</div>
+    <p>Finish a session to earn a star.</p><div class="solar">
+      ${entries
+        .map(
+          ([name, limit]) => `<div class="world world-${name}">${sprite(name)}
+      <b>${name} · ${!limit ? "Home" : state.stars >= limit ? "Unlocked" : limit + " stars"}</b></div>`,
+        )
+        .join("")}
+    </div>
+    <h3>${next ? `${next[1] - state.stars} more star${next[1] - state.stars === 1 ? "" : "s"} to unlock ${next[0]}` : "All planets unlocked"}</h3>
+  </section>`,
+  );
+}
+
+export function completion(state, s) {
+  const today = days(state)[6];
+  return shell(
+    "Focus",
+    `<div class="columns">
+    <section class="card complete">
+      <h1>${s.star ? "Session complete" : "Session stopped"}</h1>
+      <p class="task-summary"><span class="clip" title="${esc(s.task)}">${esc(s.task)}</span> · ${duration(s.active_ms)}</p>
+      ${
+        s.star
+          ? `<div class="launch">
+        <div class="sun"></div><div class="horizon"></div>
+        <svg class="trail" viewBox="0 0 460 320">
+          <path pathLength="1" d="M0 300 C125 65 296 221 405 55"/>
+          <g class="launch-rocket"><g transform="translate(-23,-62) scale(1.07)">
+            <svg width="43" height="59" viewBox="156 38 43 59">
+              <image href="/static/earth-sprites.png" width="1150" height="148"/>
+            </svg>
+          </g></g>
+        </svg>
+        ${[
+          [12, 33],
+          [26, 15],
+          [52, 31],
+          [78, 14],
+          [81, 53],
+          [40, 56],
+          [67, 38],
+          [17, 59],
+        ]
+          .map(([x, y], i) => `<i style="left:${x}%;top:${y}%;animation-delay:${880 + 70 * i}ms">✦</i>`)
+          .join("")}
+        <div class="earned">${stars(1).replace("1 star", "+1 star")}</div></div>
+        ${button("replay", "Replay", "link replay")}`
+          : planet()
+      }
+    </section>
+    <section class="finish">
+      <div class="card"><h3>Today’s goal</h3>
+        <div class="pair"><strong>${today.count} of ${state.goal} sessions</strong><b>${duration(today.active)}</b></div>
+        <div class="goals">${today.sessions
+          .filter((item) => item.star)
+          .slice(0, state.goal)
+          .map((item) => `<b>✓ &nbsp;${duration(item.active_ms)}</b>`)
+          .join("")}</div>
+        ${button("review", "View session history　→", "primary", `data-id="${s.session_id}"`)}
+        ${button("Focus", "✓　Done for today", "primary")}</div>
+      <div class="card"><small>Next time</small><h2 class="clip" title="${esc(s.note)}">${esc(s.note) || "Add your next step"}</h2>
+        <div class="pair">${button("note", "Edit note", "primary")}${button("break", "Take a 10 min break", "primary")}</div></div>
+    </section></div>`,
+    "Camera stopped",
+  );
+}
+
+export function historyList(state) {
+  return shell(
+    "History",
+    `<section class="card history"><div class="pair"><h1>Session history</h1>
+    ${button("Focus", state.session ? "Return to work" : "Plan a session", "link")}</div>
+    ${state.history.map((s) => row(s, true)).join("") || "<p>No sessions yet.</p>"}</section>`,
+  );
+}
+
+function chart(data, question, minimum, maximum, color) {
+  const end = Math.max(1, data.session.active_ms + data.session.paused_ms);
+  const sx = (t) => 42 + (384 * t) / end;
+  const sy = (v) => 166 - (140 * (v - minimum)) / (maximum - minimum);
+  let previous;
+  const points = data.answers
+    .filter((a) => a.question === question)
+    .map((a) => {
+      if (a.value === null) {
+        previous = null;
+        return "";
+      }
+      const x = sx(a.request_ms),
+        y = sy(a.value);
+      const line = previous
+        ? `<line x1="${previous.x}" y1="${previous.y}" x2="${x}" y2="${y}" stroke="${color}" stroke-width="2.5" stroke-dasharray="5 4"/>`
+        : "";
+      previous = { x, y };
+      return `${line}<g tabindex="0"><title>${time(a.request_ms)} · ${a.value}</title>
+      <circle cx="${x}" cy="${y}" r="6" fill="${color}" stroke="white"/>
+      <text x="${x}" y="${y - 10}" fill="${color}" font-weight="bold">${a.value}</text></g>`;
+    })
+    .join("");
+  return `<svg viewBox="0 0 460 212" class="chart" text-anchor="middle">
+    ${[minimum, Math.floor(maximum / 2), maximum]
+      .map(
+        (v) => `<text x="16" y="${sy(v) + 5}">${v}</text>
+    <path d="M42 ${sy(v)}H426" stroke="#d3e0e8"/>`,
+      )
+      .join("")}
+    ${[0, 1, 2, 3].map((i) => `<text x="${sx((i * end) / 3)}" y="197">${time((i * end) / 3)}</text>`).join("")}
+    ${points || '<text x="238" y="88">No ratings</text>'}</svg>`;
+}
+
+export function review(data) {
+  const s = data.session;
+  return shell(
+    "History",
+    `<div class="pair"><div><h2>Session review</h2>
+    <p>${esc(s.task)} · ${duration(s.active_ms)} working · ${duration(s.paused_ms)} paused</p></div>
+    ${s.is_demo ? "Demo session" : `<a href="/api/earth/review/${s.session_id}?export=1">Export session</a>`}</div>
+    <div class="columns"><div class="card"><h2>Attention</h2><small>1 on task　·　6 off task</small>
+      ${chart(data, 1, 1, 6, "#0067c8")}</div><div class="card"><h2>Mental fatigue</h2><small>0–100</small>
+      ${chart(data, 2, 0, 100, "#008495")}</div></div>
+    <div class="card events"><h2>Session events</h2>
+      <div>${data.events
+        .map(
+          (
+            e,
+          ) => `<div><small>${time(e.at_ms)}</small><b>${esc(e.kind)}${e.label ? " · " + esc(e.label) : ""}</b>
+        ${
+          e.kind === "AI waiting"
+            ? data.answers
+                .filter((a) => a.request_ms === e.at_ms)
+                .map((a) => `<small>Q${a.question} · ${a.value ?? esc(a.status)}</small>`)
+                .join("")
+            : ""
+        }</div>`,
+        )
+        .join("")}</div>
+      <small>Elapsed time · Dots are self-reports. Lines guide the eye.</small>
+      ${s.note ? `<p>Next: ${esc(s.note)}</p>` : ""}</div>`,
+  );
+}
