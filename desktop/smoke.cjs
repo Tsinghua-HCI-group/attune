@@ -1,0 +1,155 @@
+// Run only with --attune-smoke-test, in an isolated, empty profile.
+const { app } = require('electron');
+const assert = require('node:assert/strict');
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function wait(fn, label) {
+  for (let i = 0; i < 100; ++i) {
+    if (await fn()) return;
+    await sleep(100);
+  }
+  throw Error('Timed out: ' + label);
+}
+const click = async (win, action) => {
+  const selector = '[data-action="' + action + '"]';
+  await wait(() => win.webContents.executeJavaScript('!!document.querySelector(\'' + selector + '\')'), action);
+  await win.webContents.executeJavaScript('document.querySelector(\'' + selector + '\').click()');
+  await sleep(150);
+};
+module.exports = async (main, getWidget, backend, origin) => {
+  assert.equal(backend, 'mediapipe_facemesh_ear');
+  console.log('MediaPipe ready', origin);
+  const run = js => main.webContents.executeJavaScript(js);
+  const task = () => run('document.querySelector("#task")?.value');
+  await wait(async () => (await task()) === '', 'empty task input');
+  await run('localStorage.setItem("earth-plan", JSON.stringify({task:"Literature review",minutes:45,camera:true}))');
+  await main.loadURL(origin + '/');
+  await wait(async () => (await task()) === '', 'ignore legacy task');
+  require('node:fs').writeFileSync(require('node:path').join(app.getPath('userData'), 'home.png'),
+    (await main.webContents.capturePage()).toPNG());
+  await click(main, 'reminders');
+  await click(main, 'setPassive');
+  assert.equal(await run('fetch("/api/earth").then(r=>r.json()).then(d=>d.reminders.automatic)'), false);
+  await click(main, 'reminders');
+  await click(main, 'setAuto');
+  await click(main, 'mode');
+  await click(main, 'start');
+  const currentTask = () => run('fetch("/api/earth").then(r => r.json()).then(d => d.session?.task)');
+  await wait(async () => (await currentTask()) === '', 'unnamed session');
+  await wait(() => getWidget()?.isVisible(), 'automatic float after start');
+  const win = getWidget();
+  assert(win.isAlwaysOnTop());
+  assert(!main.isVisible());
+  const snapshot = async name => {
+    await sleep(300);
+    const image = await win.webContents.capturePage();
+    require('node:fs').writeFileSync(require('node:path').join(app.getPath('userData'), name + '.png'), image.toPNG());
+  };
+  await snapshot('float');
+  await click(win, 'collapse');
+  await wait(() => win.getBounds().width < 220, 'compact');
+  await snapshot('compact');
+  // Exercise the collapsed widget without writing synthetic reminders to the study DB.
+  await win.webContents.executeJavaScript(`window.realFetch = window.fetch;
+    window.fetch = async (...args) => {
+      const response = await window.realFetch(...args);
+      if (args[0] !== '/api/earth') return response;
+      const data = await response.json();
+      data.session.refocus_prompt = {id:'fixture', phase:'offer', automatic:true};
+      data.reminders.ready = data.camera = true;
+      return Response.json(data);
+    }; void 0`);
+  await wait(() => win.webContents.executeJavaScript('!!document.querySelector(".check-in")'), 'automatic expansion');
+  await snapshot('adaptive');
+  await win.webContents.executeJavaScript('window.fetch = window.realFetch; void 0');
+  await wait(() => win.webContents.executeJavaScript('!!document.querySelector(".compact")'), 'restore on expiry');
+  await click(win, 'collapse');
+  await wait(() => win.getBounds().width >= 470, 'expand');
+  const tap = async selector => {
+    const element = 'document.querySelector(' + JSON.stringify(selector) + ')';
+    await wait(() => win.webContents.executeJavaScript('!!' + element), selector);
+    await win.webContents.executeJavaScript(element + '.click()');
+  };
+  await click(win, 'mark');
+  await click(win, 'hide');
+  await click(win, 'mark');
+  await tap('[data-action="tag"]:nth-child(2)');
+  await click(win, 'decline');
+  await click(win, 'mark');
+  await tap('[data-action="tag"]:nth-child(4)');
+  await tap('.support [data-action="refocus"]');
+  await snapshot('steps');
+  await click(win, 'step');
+  await click(win, 'endStep');
+  await snapshot('recovery');
+  await tap('[data-value="partly"]');
+  await sleep(300);
+  await click(win, 'refocus');
+  await click(win, 'step');
+  await wait(() => win.webContents.executeJavaScript('!!document.querySelector("#countdown")'), 'micro step');
+  const state = () => run('fetch("/api/earth").then(r => r.json()).then(d => d.session)');
+  const before = await state();
+  assert.equal(before.status, 'running');
+  assert.equal(before.refocus.label, 'Reopen your work');
+  await sleep(400);
+  assert((await state()).active_ms > before.active_ms);
+  await click(win, 'pause');
+  assert.equal((await state()).refocus, null);
+  await click(main, 'resume');
+  await click(win, 'pause');
+  await click(win, 'stop');
+  await click(win, 'confirm');
+  await wait(() => !getWidget() && main.isVisible(), 'restore');
+  const trials = await run(`fetch('/api/earth').then(r=>r.json())
+    .then(d=>fetch('/api/earth/review/'+d.history[0].session_id)).then(r=>r.json()).then(d=>d.refocus)`);
+  assert.equal(trials.map(r => r.outcome).join(','), 'declined,finish,paused');
+  assert.equal(trials[1].recovery, 'partly');
+  console.log('PASS: decline, accepted Mark, finish, recovery rating, pause');
+  await click(main, 'Focus');
+  await run(`const input = document.querySelector('#task');
+    input.value = '整理访谈'.repeat(30); input.dispatchEvent(new Event('input', {bubbles:true}));`);
+  await click(main, 'plus');
+  assert.equal(await task(), '整理访谈'.repeat(30));
+  await click(main, 'details');
+  await click(main, 'dismiss');
+  assert.equal(await task(), '整理访谈'.repeat(30));
+  await click(main, 'start');
+  await wait(async () => (await currentTask()) === '整理访谈'.repeat(30), 'named task');
+  await wait(() => getWidget()?.isVisible(), 'automatic float on second session');
+  await getWidget().webContents.executeJavaScript('document.querySelector(".desktop-grip button").click()');
+  await wait(() => !getWidget() && main.isVisible(), 'back to main');
+  await sleep(500);
+  assert(!getWidget());
+  await click(main, 'pop');
+  await wait(() => getWidget()?.isVisible(), 'manual reopen');
+  await getWidget().webContents.executeJavaScript('document.querySelector(".desktop-grip button").click()');
+  await wait(() => !getWidget() && main.isVisible(), 'restore before stop');
+  await click(main, 'stop');
+  await click(main, 'confirm');
+  await click(main, 'endRating');
+  await run(`const form = document.querySelector('.end-rating');
+    form.elements.attention.value = '3'; form.elements.fatigue.value = '0'; form.requestSubmit();`);
+  await wait(() => run('document.body.innerText.includes("Session ratings saved")'), 'ratings');
+  await click(main, 'Focus');
+  await wait(async () => (await task()) === '', 'clear task for next session');
+  await click(main, 'History');
+  const path = require('node:path');
+  const fs = require('node:fs');
+  const profile = app.getPath('userData');
+  fs.writeFileSync(path.join(profile, 'history.png'), (await main.webContents.capturePage()).toPNG());
+  let download;
+  main.webContents.session.once('will-download', (event,item) => {
+    item.setSavePath(path.join(profile, 'test.zip'));
+    item.once('done', (_,status) => { download = status; });
+  });
+  await run('document.querySelector(".study-export a").click()');
+  await wait(() => download, 'study download');
+  assert.equal(download, 'completed');
+  assert.equal(fs.readFileSync(path.join(profile, 'test.zip')).subarray(0,2).toString(), 'PK');
+  console.log('PASS: auto float on two starts, manual return and reopen, Refocus keeps time and clears on pause');
+  await require('./acceptance.cjs')({main, getWidget, run, click, wait, sleep, profile});
+  console.log('PASS: end ratings and study ZIP download');
+  console.log('PASS: optional task, legacy settings, draft preservation, next session');
+  console.log('PASS: float, collapse, expand, synced pause/resume, stop, restore');
+  process.exitCode = 0;
+  app.quit();
+};

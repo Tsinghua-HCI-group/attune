@@ -1,5 +1,5 @@
 import { button, shell } from "./earthViews.js";
-import { ICONS } from "./i18n.js";
+import { ICONS, escapeHtml } from "./i18n.js";
 
 export function cameraPage(session, ownStream, live, error) {
   const status = error || (live && !ownStream ? "Camera open in another window." : "Opening camera…");
@@ -8,7 +8,7 @@ export function cameraPage(session, ownStream, live, error) {
     "Camera",
     `<div class="columns preview">
     <div class="screen"><video autoplay muted playsinline></video><canvas></canvas>
-      <small>${ICONS.camera} Preview</small><b id="visibility">${status}</b></div>
+      <small>${ICONS.camera} Preview</small><b id="visibility" role="status">${escapeHtml(status)}</b></div>
     <section class="card signals">
       <div class="pair"><h2>Eye signals</h2><small id="source"></small></div>
       <div class="pair"><div><small>EAR · Left</small><strong id="left">—</strong></div>
@@ -17,9 +17,11 @@ export function cameraPage(session, ownStream, live, error) {
       <div class="pair"><div><small>PERCLOS · 60s</small><strong id="perclos">—</strong></div>
         <div><small>Valid frames</small><strong id="valid">—</strong></div></div>
       <small id="blink">Blink rate · —</small>
+      <small id="range" aria-live="polite">PERCLOS uses a default threshold.</small>
+      ${!session && !error && ownStream ? button("calibrate", "Calibrate open & closed eyes (optional)", "link", "disabled") : ""}
     </section></div>
     <div class="pair card camera-controls"><div><h3>${session ? "Session camera" : "Check your position"}</h3>
-      <p>${error ? "Check camera permissions and close other camera apps." : "Eye features and idle time only. No video or keys saved."}</p></div>
+      <p>${error ? "Check Camera in system privacy settings, then retry or use Timer only." : "Eye features and idle time only. No video or keys saved."}</p></div>
       ${buttons}
       ${
         session
@@ -42,6 +44,9 @@ export class SessionCamera {
     this.video.muted = true;
     this.video.playsInline = true;
     this.canvas = document.createElement("canvas");
+    window.attuneDesktop?.onWidgetInput(() => {
+      if (this.stream && this.session()) this.lastInput = performance.now();
+    });
     for (const type of ["keydown", "pointermove", "pointerdown", "wheel"]) {
       window.addEventListener(
         type,
@@ -53,10 +58,25 @@ export class SessionCamera {
     }
   }
 
+  resetPreview() {
+    this.samples = [];
+    this.latest = null;
+    this.requestCalibration = false;
+    if (this.stream) this.lastInput = performance.now();
+  }
+
+  calibrate() {
+    if (!this.latest?.is_valid || this.session()) return;
+    this.requestCalibration = true;
+    document.querySelector('[data-action="calibrate"]').disabled = true;
+    document.querySelector('[data-action="continue"]').disabled = true;
+  }
+
   stop(disconnected = false) {
     const socket = this.socket;
     this.socket = null;
     clearTimeout(this.timer);
+    clearTimeout(this.mutedTimeout);
     this.stream?.getTracks().forEach((track) => track.stop());
     this.stream = null;
     this.video.srcObject = null;
@@ -66,13 +86,12 @@ export class SessionCamera {
     this.permissions = null;
     if (!disconnected && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ off: true }));
     socket?.close();
-    this.samples = [];
-    this.latest = null;
+    this.resetPreview();
   }
 
   start() {
     if (this.socket) return;
-    this.samples = [];
+    this.resetPreview();
     const socket = new WebSocket(`ws://${location.host}/api/earth/video`);
     this.socket = socket;
     const fail = (message) => {
@@ -80,8 +99,11 @@ export class SessionCamera {
       this.stop(true);
       this.onError(message);
     };
-    socket.onclose = () =>
+    socket.onclose = (event) => {
+      if (this.socket !== socket) return;
+      if (event.reason === "released") return this.stop(true);
       fail(this.session() ? "Camera disconnected. Timer continues." : "Camera unavailable.");
+    };
     socket.onmessage = async (e) => {
       if (this.socket !== socket) return;
       const result = JSON.parse(e.data);
@@ -96,7 +118,16 @@ export class SessionCamera {
           }
           this.stream = stream;
           this.lastInput = performance.now();
-          stream.getVideoTracks()[0].onended = () =>
+          const track = stream.getVideoTracks()[0];
+          track.onmute = () => {
+            if (this.socket !== socket) return;
+            clearTimeout(this.mutedTimeout);
+            this.mutedTimeout = setTimeout(() => fail("Camera interrupted. Check the device and retry."), 3000);
+          };
+          track.onunmute = () => {
+            if (this.socket === socket) clearTimeout(this.mutedTimeout);
+          };
+          track.onended = () =>
             fail(this.session() ? "Camera disconnected. Timer continues." : "Camera disconnected.");
           navigator.permissions
             ?.query({ name: "camera" })
@@ -114,11 +145,16 @@ export class SessionCamera {
           await this.video.play();
           if (this.socket !== socket) return;
           this.attach();
+          this.lastFrame = performance.now();
         } catch (err) {
           const messages = { NotAllowedError: "Camera access denied.", NotFoundError: "No camera found." };
           return fail(messages[err.name] || "Could not open camera.");
         }
       } else if (!result.retry) {
+        if (result.session_id !== (this.session()?.session_id ?? null)) {
+          this.timer = setTimeout(() => this.capture(socket), 90);
+          return;
+        }
         this.latest = result;
         this.samples.push([result.ear_left, result.ear_right]);
         if (this.samples.length > 50) this.samples.shift();
@@ -135,7 +171,12 @@ export class SessionCamera {
   }
 
   capture(socket) {
-    if (socket !== this.socket || this.video.readyState < 2) {
+    if (socket === this.socket && this.video.readyState < 2 && performance.now() - this.lastFrame > 5000) {
+      this.stop(true);
+      this.onError(this.session() ? "Camera interrupted. Timer continues." : "No video frames received.");
+      return;
+    }
+    if (socket !== this.socket || this.video.readyState < 2 || this.stream?.getVideoTracks()[0]?.muted) {
       if (socket === this.socket) this.timer = setTimeout(() => this.capture(socket), 100);
       return;
     }
@@ -143,7 +184,9 @@ export class SessionCamera {
     canvas.width = 480;
     canvas.height = Math.round((480 * this.video.videoHeight) / this.video.videoWidth);
     const now = performance.now();
+    this.lastFrame = now;
     const packet = {
+      calibrate: this.requestCalibration,
       session_id: this.session()?.session_id,
       capture: Math.round(now + this.clockOffset),
       idle_ms: Math.round(now - this.lastInput),
@@ -151,7 +194,12 @@ export class SessionCamera {
     canvas.getContext("2d").drawImage(this.video, 0, 0, canvas.width, canvas.height);
     canvas.toBlob(
       (blob) => {
-        if (socket !== this.socket || socket.readyState !== WebSocket.OPEN || !blob) return;
+        if (socket !== this.socket || socket.readyState !== WebSocket.OPEN) return;
+        if (!blob) {
+          this.timer = setTimeout(() => this.capture(socket), 100);
+          return;
+        }
+        if (packet.calibrate) this.requestCalibration = false;
         socket.send(JSON.stringify(packet));
         socket.send(blob);
       },
@@ -168,7 +216,12 @@ export class SessionCamera {
     const ready = data.is_valid && data.facing_screen;
     fill("visibility", ready ? "Both eyes in view" : "Face the camera and adjust your distance.");
     const proceed = document.querySelector('[data-action="continue"]');
-    if (proceed) proceed.disabled = !ready;
+    const calibrate = document.querySelector('[data-action="calibrate"]');
+    if (proceed) proceed.disabled = !ready || data.calibrating || this.requestCalibration;
+    if (calibrate) calibrate.disabled = proceed.disabled;
+    const range = data.calibration_message || "Estimated PERCLOS · default threshold";
+    if (document.getElementById("range").textContent !== range) fill("range", range);
+    if (data.calibrating) fill("visibility", data.calibration_message);
     fill("left", data.ear_left?.toFixed(2) ?? "—");
     fill("right", data.ear_right?.toFixed(2) ?? "—");
     fill("perclos", data.perclos_60s == null ? "—" : data.perclos_60s.toFixed(1) + "%");
@@ -181,7 +234,7 @@ export class SessionCamera {
     overlay.width = this.canvas.width;
     overlay.height = this.canvas.height;
     const ctx = overlay.getContext("2d");
-    if (ready) {
+    if (ready && data.overlay) {
       for (const eye of [data.overlay.left_eye, data.overlay.right_eye]) {
         ctx.beginPath();
         for (const [x, y] of eye) ctx.lineTo(x * overlay.width, y * overlay.height);
@@ -196,7 +249,18 @@ export class SessionCamera {
       pair.forEach((value, index) => {
         if (value === null) return;
         graph.fillStyle = index ? "#27be89" : "#0069d9";
-        graph.fillRect(i * 12, 6 + index * 65, 6, Math.max(3, 58 - value * 150));
+        const y = 60 + index * 65 - Math.min(53, value * 140);
+        const x = (50 - this.samples.length + i) * 12.5 + 4;
+        const last = this.samples[i - 1]?.[index];
+        if (last != null) {
+          graph.beginPath();
+          graph.strokeStyle = graph.fillStyle;
+          graph.lineWidth = 2.5;
+          graph.moveTo(x - 12.5, 60 + index * 65 - Math.min(53, last * 140));
+          graph.lineTo(x, y);
+          graph.stroke();
+        }
+        graph.fillRect(x - 1, y - 1, 3, 3);
       }),
     );
   }

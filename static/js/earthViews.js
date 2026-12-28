@@ -1,11 +1,20 @@
 import { ICONS, escapeHtml as esc, formatDurationTimer } from "./i18n.js";
 
 export const time = (ms) => formatDurationTimer(Math.ceil(ms / 1000));
+const elapsed = ms => formatDurationTimer(ms / 1000);
+const precise = ms => elapsed(ms) + "." + String(ms % 1000).padStart(3, "0");
+export function orbitState(session, elapsedMs) {
+  const active = session.status === "paused" ? session.active_ms : elapsedMs - session.paused_ms;
+  const progress = Math.max(0, Math.min(1, active / session.target_ms));
+  return { progress, angle: 360 * progress - 90, remaining: time(Math.max(0, session.target_ms - active)) };
+}
 export const duration = (ms) => {
   const minutes = Math.floor(ms / 60000);
-  if (!minutes) return ms ? time(ms) : "0 min";
+  if (!minutes) return ms ? (ms < 1000 ? "<1 sec" : elapsed(ms)) : "0 min";
   return minutes < 60 ? minutes + " min" : Math.floor(minutes / 60) + "h " + (minutes % 60) + "m";
 };
+const timestamp = (ms) => new Date(ms).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "medium" });
+const taskLabel = (session) => esc(session.task || "Focus session");
 const date = (ms) => new Date(ms).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 const clock = (ms) => new Date(ms).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 export const button = (action, text, style = "", props = "") =>
@@ -70,7 +79,7 @@ function days(state) {
 function row(s, full = false) {
   return button(
     "review",
-    `<i></i><span class="clip">${esc(s.task)}</span>
+    `<i></i><span class="clip">${taskLabel(s)}</span>
     ${full ? `<small>${s.is_demo ? "Demo · " : ""}${s.status} · ${date(s.started_ms)}</small>` : ""}
     <small>${clock(s.started_ms)}</small><b>${duration(s.active_ms)}</b>`,
     "session-row",
@@ -83,36 +92,23 @@ export function home(state, plan) {
   const today = week[6];
   const total = week.reduce((sum, d) => sum + d.active, 0);
   const max = Math.max(...week.map((d) => d.active), 1);
-  const tasks = [
-    ...new Set([
-      plan.task,
-      "Literature review",
-      "Outline chapter",
-      "Paper review",
-      "Methods",
-      "Writing",
-      "Coding",
-      "Data analysis",
-      ...state.history.slice(0, 5).map((s) => s.task),
-    ]),
-  ];
+  const recent = [...new Set(state.history.map((s) => s.task).filter(Boolean))].slice(0, 5);
   return shell(
     "Focus",
     `<div class="columns">
     <section class="card plan">
-      <label class="task" title="${esc(plan.task)}">
-        <select id="task" aria-label="Choose a task">${tasks
-          .map((task) => `<option value="${esc(task)}">${esc(task)}</option>`)
-          .join("")}<option value="">Custom task…</option></select>
-        ${ICONS.chevronDown}
-      </label>
+      <div class="task">
+        <input id="task" type="text" aria-label="Task (optional)" placeholder="Task (optional)"
+          maxlength="120" autocomplete="off" value="${esc(plan.task)}" list="recent-tasks">
+        <datalist id="recent-tasks">${recent.map((task) => `<option value="${esc(task)}"></option>`).join("")}</datalist>
+      </div>
       <div class="choose">${button("minus", "−", "round", 'aria-label="Decrease duration"')}${planet()}
         ${button("plus", "+", "round", 'aria-label="Increase duration"')}</div>
       <strong class="minutes">${plan.minutes} min</strong>
       <div class="presets">${[25, 45, 60].map((n) => button("preset", n + " min", plan.minutes === n ? "selected" : "", `data-min="${n}"`)).join("")}
         ${button("custom", "Custom", [25, 45, 60].includes(plan.minutes) ? "" : "selected")}</div>
-      <div class="mode">${button("mode", ICONS.camera + (plan.camera ? "Camera on throughout" : "Timer only"), "link", `aria-pressed="${plan.camera}"`)}
-        ${button("details", "Details", "link")}</div>
+      <div class="mode">${button("mode", ICONS.camera + (plan.camera ? "Camera on" : "Timer only"), "link", `aria-pressed="${plan.camera}"`)}
+        ${reminderButton(state, plan.camera)}${button("details", "Details", "link")}</div>
       ${button("start", ICONS.play + "Start focus", "primary")}
     </section>
     <section class="summary">
@@ -132,6 +128,13 @@ export function home(state, plan) {
   );
 }
 
+function reminderButton(state, camera) {
+  const r = state.reminders;
+  const active = r.automatic && r.ready && camera;
+  return button("reminders", active ? "Adaptive" : "Passive",
+    "link reminder" + (active ? " enabled" : ""), 'title="Refocus reminder settings"');
+}
+
 const status = (camera) =>
   button(
     "Camera",
@@ -141,7 +144,7 @@ const status = (camera) =>
 export function widget(state, compact, panel) {
   const s = state.session;
   const paused = s.status === "paused";
-  const task = esc(s.task);
+  const task = taskLabel(s);
   const timer = '<strong class="timer"></strong>';
   const toggle = button(
     "collapse",
@@ -149,7 +152,8 @@ export function widget(state, compact, panel) {
     "toggle",
     `aria-label="${compact ? "Expand" : "Collapse"} widget"`,
   );
-  if (compact) return `<div class="compact">${toggle}${button("collapse", timer, "glass")}</div>`;
+  if (compact) return `<div class="compact">${toggle}${button("collapse", timer, "glass")}
+    ${state.camera ? status(true) : ""}</div>`;
   const actions = paused
     ? button("resume", ICONS.play + "Resume", "primary")
     : button("pause", ICONS.pause + "Pause", "primary");
@@ -168,7 +172,7 @@ export function widget(state, compact, panel) {
     </section>
     ${support(s, panel)}
     <div class="utilities">
-      ${window === window.top && !window.opener ? button("pop", "↗ Float", "link") : ""}${button("note", "Next step", "link")}
+      ${!window.attuneDesktop?.widget && window === window.top && !window.opener ? button("pop", "↗ Float", "link") : ""}${reminderButton(state,state.camera)}${button("note", "Next step", "link")}
       ${paused ? "" : button("assistant", ICONS.chat + "Ask AI", "link")}${button("History", "History", "link")}
     </div></div>`;
 }
@@ -180,16 +184,36 @@ function support(s, panel) {
       ? "<h3>Reason saved</h3><p>Added to your timeline.</p>"
       : `<h3>Paused</h3><p>Add a reason if you like</p>
       <div class="choices">${["Tired", "Distracted", "Interrupted", "Other"].map((label) => button("reason", label)).join("")}</div>`;
-    return `<div class="glass support">${body}${button("resume", "Resume", "primary")}</div>`;
+    return `<div class="glass support">${body}</div>`;
   }
   if (s.refocus) {
+    const end = (result, text, style = "") => button("endStep", text, style, `data-result="${result}"`);
     return `<div class="glass support">
       <div class="micro"><div id="countdown"></div><div><h3 class="clip">${esc(s.refocus.label)}</h3>
-      <p class="clip">${esc(s.task)}</p></div></div>
-      <div id="during">${button("exit", "✓ Finish", "primary")}${button("exit", "Skip")}</div>
-      <div id="after" hidden>${button("exit", "Continue", "primary")}${button("retry", "Retry")}${button("exit", "Exit")}</div>
+      <p class="clip">${taskLabel(s)}</p></div></div>
+      <div id="during">${end("finish", "✓ Finish", "primary")}${end("skip", "Skip")}</div>
+      <div id="after" hidden>${end("continue", "Continue", "primary")}${end("retry", "Retry")}${end("exit", "Exit")}</div>
       ${button("pause", "Pause session", "link")}</div>`;
   }
+  const prompt = s.refocus_prompt;
+  if (prompt?.automatic && prompt.phase === "offer" && !panel) {
+    return `<div class="glass support check-in" role="status">
+      <div class="pair"><strong>Still on task?</strong>${button("hide", ICONS.close, "round", 'aria-label="Dismiss reminder"')}</div>
+      <p>Your eye closure was above your usual range for two minutes.</p>
+      <h3 class="clip">${taskLabel(s)}</h3>
+      <div class="choices">${button("refocus", "Try 30 seconds", "primary")}${button("decline", "Keep working")}</div>
+      ${button("pause", "Take a break", "link")}</div>`;
+  }
+  if (prompt?.automatic && panel && prompt.phase === "offer") {
+    return support({...s, refocus_prompt: null}, panel);
+  }
+  if (prompt?.phase === "rating") {
+    const rate = (value, text) => button("recovery", text, "", `data-value="${value}"`);
+    return `<div class="glass support"><h3>Do you feel back on task?</h3>
+      <p>Optional · Your timer is still running.</p>
+      <div class="choices">${rate("yes", "Yes")}${rate("partly", "Partly")}${rate("no", "No")}${rate("skipped", "Skip")}</div></div>`;
+  }
+  if (prompt) panel = prompt.phase === "choose" ? "refocus" : prompt.tag;
   if (!panel) return "";
   const head = (label) =>
     `<div class="pair"><strong class="right">${label}</strong>${button("hide", ICONS.close, "round", 'aria-label="Close"')}</div>`;
@@ -198,13 +222,14 @@ function support(s, panel) {
       <div class="choices">${["In focus", "Drifting", "Tired", "Stuck"].map((label) => button("tag", label)).join("")}</div>
       <p>Choose a tag to save this moment.</p>`;
   } else if (panel === "refocus") {
-    body = `${head("Refocus")}<h3 class="clip">Back to ${esc(s.task)}</h3>
+    body = `${head("Refocus")}<h3 class="clip">${s.task ? "Back to " + taskLabel(s) : "Back to focus"}</h3>
       <p>Choose one small step for 30 seconds.</p>
-      <div class="choices">${["One sentence", "One paragraph", "One idea", "Custom…"].map((t) => button("step", t)).join("")}</div>`;
+      ${s.note ? button("savedStep", esc(s.note), "clip saved-step", `title="${esc(s.note)}"`) : ""}
+      <div class="choices steps">${s.steps.map((t) => button("step", esc(t))).join("")}${button("step","Custom…","link")}</div>`;
   } else {
     body = `${head("Mark saved")}<h3>${esc(panel)}</h3><p>Added to your timeline.</p>
       ${panel === "Tired" ? button("pause", "Take a break", "primary") : panel === "In focus" ? "" : button("refocus", "Try 30 seconds", "primary")}
-      ${button("hide", "Keep working")}`;
+      ${button(prompt ? "decline" : "hide", "Keep working")}`;
   }
   return `<div class="glass support">${body}</div>`;
 }
@@ -237,7 +262,7 @@ export function completion(state, s) {
     `<div class="columns">
     <section class="card complete">
       <h1>${s.star ? "Session complete" : "Session stopped"}</h1>
-      <p class="task-summary"><span class="clip" title="${esc(s.task)}">${esc(s.task)}</span> · ${duration(s.active_ms)}</p>
+      <p class="task-summary"><span class="clip" title="${taskLabel(s)}">${taskLabel(s)}</span> · ${duration(s.active_ms)}</p>
       ${
         s.star
           ? `<div class="launch">
@@ -263,13 +288,14 @@ export function completion(state, s) {
           .map(([x, y], i) => `<i style="left:${x}%;top:${y}%;animation-delay:${880 + 70 * i}ms">✦</i>`)
           .join("")}
         <div class="earned">${stars(1).replace("1 star", "+1 star")}</div></div>
-        ${button("replay", "Replay", "link replay")}`
+        <div class="replay">${button("skipLaunch", "Skip animation", "link")}${button("replay", "Replay", "link")}</div>`
           : planet()
       }
     </section>
     <section class="finish">
       <div class="card"><h3>Today’s goal</h3>
         <div class="pair"><strong>${today.count} of ${state.goal} sessions</strong><b>${duration(today.active)}</b></div>
+        ${s.rated_ms ? "<small>Session ratings saved</small>" : button("endRating", "Rate focus & fatigue (optional)", "link")}
         <div class="goals">${today.sessions
           .filter((item) => item.star)
           .slice(0, state.goal)
@@ -289,6 +315,15 @@ export function historyList(state) {
     "History",
     `<section class="card history"><div class="pair"><h1>Session history</h1>
     ${button("Focus", state.session ? "Return to work" : "Plan a session", "link")}</div>
+    ${state.demo ? "" : `<div class="card pair study-export">
+      <div><h3>Study export · ${esc(state.study_code)}</h3>
+        <p>${state.history.length} finished sessions · Includes timestamps, activity, eye measurements and ratings.
+        Excludes task text, notes and AI conversations.</p>
+        ${state.session ? "<small>End the current session to include it.</small>" : ""}
+      </div>
+      ${button("privacy", "Manage eye data", "link")}
+      ${state.history.length ? '<a class="primary" download href="/api/earth/study.zip">Export study ZIP</a>' : ""}
+    </div>`}
     ${state.history.map((s) => row(s, true)).join("") || "<p>No sessions yet.</p>"}</section>`,
   );
 }
@@ -311,7 +346,7 @@ function chart(data, question, minimum, maximum, color) {
         ? `<line x1="${previous.x}" y1="${previous.y}" x2="${x}" y2="${y}" stroke="${color}" stroke-width="2.5" stroke-dasharray="5 4"/>`
         : "";
       previous = { x, y };
-      return `${line}<g tabindex="0"><title>${time(a.request_ms)} · ${a.value}</title>
+      return `${line}<g tabindex="0" aria-label="${precise(a.request_ms)}, ${a.value}"><title>${precise(a.request_ms)} · ${a.value}</title>
       <circle cx="${x}" cy="${y}" r="6" fill="${color}" stroke="white"/>
       <text x="${x}" y="${y - 10}" fill="${color}" font-weight="bold">${a.value}</text></g>`;
     })
@@ -323,7 +358,7 @@ function chart(data, question, minimum, maximum, color) {
     <path d="M42 ${sy(v)}H426" stroke="#d3e0e8"/>`,
       )
       .join("")}
-    ${[0, 1, 2, 3].map((i) => `<text x="${sx((i * end) / 3)}" y="197">${time((i * end) / 3)}</text>`).join("")}
+    ${[0, 1, 2, 3].map((i) => `<text x="${sx((i * end) / 3)}" y="197">${elapsed((i * end) / 3)}</text>`).join("")}
     ${points || '<text x="238" y="88">No ratings</text>'}</svg>`;
 }
 
@@ -332,28 +367,40 @@ export function review(data) {
   return shell(
     "History",
     `<div class="pair"><div><h2>Session review</h2>
-    <p>${esc(s.task)} · ${duration(s.active_ms)} working · ${duration(s.paused_ms)} paused</p></div>
-    ${s.is_demo ? "Demo session" : `<a href="/api/earth/review/${s.session_id}?export=1">Export session</a>`}</div>
+    <p class="review-title">${taskLabel(s)} · ${duration(s.active_ms)} working · ${duration(s.paused_ms)} paused</p>
+    <small>${timestamp(s.started_ms)}${s.ended_ms ? " – " + timestamp(s.ended_ms) : ""} · ${esc(s.status)}</small></div>
+    ${s.is_demo ? "Demo session" : `<a href="/api/earth/review/${s.session_id}?export=1">Personal JSON (includes notes)</a>`}</div>
+    ${s.rated_ms ? `<p>End of session · Attention ${s.end_attention}/6 · Mental fatigue ${s.end_fatigue}/100</p>` : ""}
     <div class="columns"><div class="card"><h2>Attention</h2><small>1 on task　·　6 off task</small>
       ${chart(data, 1, 1, 6, "#0067c8")}</div><div class="card"><h2>Mental fatigue</h2><small>0–100</small>
       ${chart(data, 2, 0, 100, "#008495")}</div></div>
+    ${data.refocus?.length ? `<div class="card events"><h2>Refocus</h2>
+      ${data.refocus.map((r) => `<p>${precise(r.started_ms ?? r.offered_ms)} · ${r.source === "adaptive" ? "Adaptive · " : ""}${esc(r.step || "Suggestion")}
+      · ${esc(r.outcome || "Pending")}${r.duration_ms == null ? "" : " · " + precise(r.duration_ms)}
+      ${r.recovery ? " · Back on task: " + esc(r.recovery) : ""}</p>`).join("")}</div>` : ""}
+    ${data.signals?.samples ? `<div class="card events"><h2>Eye signals during work</h2>
+      <p>${data.signals.valid} of ${data.signals.samples} valid frames · ${duration(data.signals.valid_ms)} valid time</p>
+      <p>Mean EAR ${data.signals.ear ?? "—"}　 PERCLOS ${data.signals.perclos == null ? "—" : data.signals.perclos + "%"}
+       　 Blinks ${data.signals.blinks ?? "—"}</p>
+      <small>${s.eye_open ? "Personal calibration" : "Default threshold"} · Excludes pauses. These measurements do not determine attention.</small></div>` : ""}
     <div class="card events"><h2>Session events</h2>
       <div>${data.events
         .map(
           (
             e,
-          ) => `<div><small>${time(e.at_ms)}</small><b>${esc(e.kind)}${e.label ? " · " + esc(e.label) : ""}</b>
+          ) => `<div><small>${precise(e.at_ms)}</small><b>${esc(e.kind)}${e.label ? " · " + esc(e.label) : ""}</b>
         ${
           e.kind === "AI waiting"
             ? data.answers
-                .filter((a) => a.request_ms === e.at_ms)
-                .map((a) => `<small>Q${a.question} · ${a.value ?? esc(a.status)}</small>`)
+                .filter((a) => e.wait_id ? a.wait_id === e.wait_id : a.request_ms === e.at_ms)
+                .map((a) => `<small>Q${a.question} · ${a.value ?? esc(a.status)}
+                  ${a.answered_ms == null ? "" : " at " + precise(a.answered_ms)}</small>`)
                 .join("")
             : ""
         }</div>`,
         )
         .join("")}</div>
-      <small>Elapsed time · Dots are self-reports. Lines guide the eye.</small>
+      <small>Elapsed time (mm:ss.sss) · Dots are self-reports. Lines guide the eye.</small>
       ${s.note ? `<p>Next: ${esc(s.note)}</p>` : ""}</div>`,
   );
 }

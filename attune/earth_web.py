@@ -3,12 +3,15 @@
 import asyncio
 import json
 import os
+import tempfile
+from statistics import median
 from collections import deque
 
 import aiohttp
 import numpy as np
 from aiohttp import web
 
+from .earth_export import write_study_zip
 from .idle import DesktopIdle
 from .vision import EyeSignalEngine, cv2
 
@@ -20,9 +23,56 @@ class Camera:
         self.engine = EyeSignalEngine(require_both_eyes=True)
         self.idle = None
         self.live = self.ready = False
+        self.socket = None
+        self.calibrating = False
+        self.calibration = None
+        self.cal_message = ""
+        if earth.current and earth.current.get("eye_open"):
+            self.apply_range(earth.current["eye_open"], earth.current["eye_closed"])
         self.last = None
         self.window = deque()
         self.started = earth.now()
+
+    def release(self):
+        if self.socket is not None and not self.socket.closed:
+            asyncio.create_task(self.socket.close(message=b"released"))
+
+    def apply_range(self, opened, closed):
+        self.calibration = {"eye_open": opened, "eye_closed": closed}
+        threshold = opened - .8 * (opened - closed)
+        self.engine.set_calibration(opened, threshold / opened)
+        self.cal_message = "Personal range applied"
+
+    def calibrate(self, capture, tel, start):
+        # Preview only. Discard the transition frames between poses.
+        if start and not self.calibrating:
+            self.calibrating = True
+            self.cal_start = capture
+            self.opened, self.closed = [], []
+        if not self.calibrating:
+            return
+        ms = capture - self.cal_start
+        if self.ready:
+            value = (tel["ear_left"] + tel["ear_right"]) / 2
+            if 500 <= ms < 2500:
+                self.opened.append(value)
+            elif 3500 <= ms < 5500:
+                self.closed.append(value)
+        if ms < 2500:
+            self.cal_message = "Look ahead with your eyes open"
+        elif ms < 5500:
+            self.cal_message = "Close both eyes for 3 seconds, then reopen"
+        else:
+            self.calibrating = False
+            self.cal_message = "Range unclear. Retry or continue with the previous threshold."
+            if len(self.opened) >= 5 and len(self.closed) >= 5:
+                high, low = median(self.opened), median(self.closed)
+                if 0 <= low < high and high - low >= .03:
+                    self.apply_range(high, low)
+            self.begin()
+            self.ready = False
+            self.opened.clear()
+            self.closed.clear()
 
     def begin(self):
         self.engine.reset_buffer()
@@ -41,6 +91,10 @@ class Camera:
         if self.last is not None and capture <= self.last:
             return {"retry": True}
         paused = bool(session and session["status"] == "paused")
+        transition = session.get("transition_ms", 0) if session else 0
+        if session and session.get("transition_ms", 0) > capture - earth.origin:
+            # The frame crossed a pause/resume boundary during transport.
+            return {"retry": True}
         idle = None
         if session:
             if self.idle is None:
@@ -53,13 +107,27 @@ class Camera:
             # A preview frame might have finished processing after Continue.
             self.engine.reset_buffer()
             return {"retry": True}
+        if session and not session.get("vision_algorithm"):
+            with earth.sql:
+                earth.sql.execute("UPDATE earth_sessions SET vision_algorithm=? WHERE session_id=?",
+                                  (tel["algorithm"], session["session_id"]))
+            session["vision_algorithm"] = tel["algorithm"]
         if session and not self.live:
             with earth.sql:
                 earth.event("Camera on")
         self.live = True
         self.ready = tel["is_valid"] and tel["facing_screen"]
-        interval = min(500, capture - (self.last if self.last is not None else self.started))
+        previous = self.last if self.last is not None else self.started
+        if session:
+            previous = max(previous, earth.origin + transition)
+        interval = max(0, min(500, capture - previous))
         self.last = capture
+        if not session:
+            self.calibrate(capture, tel, packet.get("calibrate"))
+            if self.last is None:
+                return {"retry": True}
+        tel.update(session_id=session and session["session_id"], calibrating=self.calibrating, calibration_message=self.cal_message,
+                   calibrated=bool(self.calibration))
         self.window.append((capture, interval, self.ready, tel["is_closed"]))
         while self.window and self.window[0][0] <= capture - 60000:
             self.window.popleft()
@@ -68,7 +136,7 @@ class Camera:
             min(dt, t - capture + 60000) for t, dt, valid, closed in self.window if valid and closed
         )
         perclos = 100 * closed_ms / valid_ms if valid_ms else None
-        coverage = valid_ms / max(1, min(60000, capture - self.started))
+        coverage = valid_ms / 60000
         tel.update(
             perclos_60s=perclos,
             coverage=coverage,
@@ -80,7 +148,8 @@ class Camera:
                 earth.sql.execute(
                     """INSERT INTO earth_eyes
                     (session_id,at_ms,paused,ear_left,ear_right,valid,missing,closed,
-                     perclos,coverage,idle_ms,interval_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                     perclos,coverage,idle_ms,interval_ms,blink,long_closure,blink_rate_60s,closure_threshold)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         session["session_id"],
                         capture - earth.origin,
@@ -94,8 +163,13 @@ class Camera:
                         coverage,
                         max(0, int(idle)) if idle is not None else None,
                         interval,
+                        tel["blink_detected"] if self.ready else None,
+                        tel["prolonged_closure_detected"] if self.ready else None,
+                        tel["blink_rate_60s"],
+                        tel["closure_threshold"],
                     ),
                 )
+                earth.adaptive.observe(capture - earth.origin, interval, self.ready, tel["is_closed"], paused)
         return tel
 
 
@@ -168,6 +242,25 @@ def install(app, earth):
         headers = {"Content-Disposition": "attachment; filename=attune-session.json"} if export else {}
         return web.json_response(data, headers=headers)
 
+    async def study_zip(request):
+        if earth.demo:
+            raise web.HTTPForbidden(text="Demo data cannot be exported.")
+        code = earth.study_code()
+        with tempfile.TemporaryFile() as file:
+            await asyncio.to_thread(write_study_zip, earth.db.db_path, earth.participant(), code, file)
+            size = file.tell()
+            file.seek(0)
+            response = web.StreamResponse(headers={
+                "Content-Type": "application/zip", "Cache-Control": "no-store",
+                "Content-Disposition": f'attachment; filename="Attune-{code}.zip"',
+                "Content-Length": str(size),
+            })
+            await response.prepare(request)
+            while chunk := await asyncio.to_thread(file.read, 256 * 1024):
+                await response.write(chunk)
+            await response.write_eof()
+            return response
+
     async def video(request):
         if request.headers.get("Origin") != f"{request.scheme}://{request.host}":
             raise web.HTTPForbidden()
@@ -185,6 +278,7 @@ def install(app, earth):
             await ws.close()
             return ws
         owner = Camera(earth)
+        owner.socket = ws
         earth.camera = owner
         cameras.add(ws)
         try:
@@ -212,6 +306,7 @@ def install(app, earth):
             if owner.idle:
                 owner.idle.close()
             if earth.camera is owner:
+                owner.socket = None
                 earth.disconnect("Camera disconnected")
             await ws.close()
         return ws
@@ -274,6 +369,7 @@ def install(app, earth):
 
     app.router.add_get("/api/earth", state)
     app.router.add_post("/api/earth", action)
+    app.router.add_get("/api/earth/study.zip", study_zip)
     app.router.add_get("/api/earth/review/{sid}", review)
     app.router.add_get("/api/earth/video", video)
     app.router.add_post("/api/earth/assistant", assistant)

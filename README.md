@@ -1,5 +1,8 @@
 # Attune. — Low-Burden Multimodal Cognitive Fatigue Sensing & Session Study (v0.9.0)
 
+[桌面试用](desktop/START.txt) · [打包与数据交付](desktop/README.md) · [地球版 V2 逐项验收](docs/EARTH_GUIDE_V2_QA.md)
+
+
 **Team 7** — Chen Ruoqu (陈若蕖) · Luo Keyun (骆科运) · Bo Jiawei (薄佳为) · Wang Yiying (王伊莹)
 
 Attune is an end-to-end, local-first prototype implementing the **Attune Work Session Study** and **PC Focus Widget** design:
@@ -25,6 +28,10 @@ Attune is an end-to-end, local-first prototype implementing the **Attune Work Se
 
 ---
 
+## Desktop app
+
+See [desktop build instructions](desktop/README.md) and [the quick guide for classmates](desktop/START.txt) for the macOS and Windows desktop packages.
+
 ## Quick Start
 
 ```bash
@@ -32,7 +39,7 @@ python3 -m pip install -r requirements.txt
 python3 run.py --port 8765
 ```
 
-- [Earth Edition](http://127.0.0.1:8765/) opens the English focus timer. Choose a task and duration, then choose camera preview or timer only. Use **Float** during work to open a synchronized window. Browsers without Document Picture-in-Picture use a popup, which may sit behind other windows.
+- [Earth Edition](http://127.0.0.1:8765/) opens the English focus timer. Optionally type a task or select a recent one, choose a duration, then choose camera preview or timer only. Use **Float** during work to open a synchronized window. Browsers without Document Picture-in-Picture use a popup, which may sit behind other windows.
 - [Widget](http://127.0.0.1:8765/?mode=widget) opens the same timer in a separate tab.
 - [Study Studio](http://127.0.0.1:8765/?mode=studio) retains the original research dashboard and study features described above.
 

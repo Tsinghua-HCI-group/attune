@@ -150,3 +150,21 @@ def test_export_clips_eye_intervals_and_ignores_gaps(tmp_path):
     finally:
         service.shutdown()
         db.close()
+
+
+@pytest.mark.parametrize("fields, expected", [
+    ({}, ""), ({"task": "   "}, ""), ({"task": ""}, ""),
+    ({"task": "  整理访谈  "}, "整理访谈"),
+])
+def test_optional_task(earth, fields, expected):
+    earth.command({"action": "start", "target_ms": 60000, **fields})
+    assert earth.current["task"] == expected
+    earth.command({"action": "advance", "ms": 60_000})
+    assert earth.state()["history"][0]["task"] == expected
+
+
+def test_task_and_duration_limits(earth):
+    for invalid in [{"task": "a" * 121}, {"task": 1}, {"target_ms": 0}]:
+        with pytest.raises(ValueError):
+            earth.command({**START, **invalid})
+        assert not earth.current

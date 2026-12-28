@@ -373,6 +373,15 @@ class AttuneApp:
             self.earth.disconnect("Camera permission revoked")
             if purge:
                 with self.earth.sql:
+                    pid = self.db.get_setting("participant_id")
+                    self.earth.sql.execute("""UPDATE earth_sessions SET eye_open=NULL, eye_closed=NULL
+                                              WHERE participant_id=?""", (pid,))
+                    self.earth.sql.execute("""UPDATE earth_refocus SET baseline_pct=NULL,threshold_pct=NULL,
+                        prior_pct=NULL,recent_pct=NULL WHERE session_id IN
+                        (SELECT session_id FROM earth_sessions WHERE participant_id=?)""", (pid,))
+                    self.earth.adaptive.profile = None
+                    if self.earth.current and self.earth.participant() == pid:
+                        self.earth.current.update(eye_open=None, eye_closed=None)
                     self.earth.sql.execute("""DELETE FROM earth_eyes WHERE session_id IN
                         (SELECT session_id FROM earth_sessions WHERE participant_id=?)""",
                         (self.db.get_setting("participant_id"),))

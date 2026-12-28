@@ -243,29 +243,25 @@ nav button {
   padding: 25px 39px 16px;
   gap: 13px;
 }
-.task {
-  margin: auto;
-  display: flex;
-  align-items: center;
-  max-width: 100%;
-  position: relative;
-}
-.task select {
-  appearance: none;
+.task input {
+  width: 100%;
+  min-width: 0;
   text-align: center;
   text-overflow: ellipsis;
   font-size: 23px;
   font-weight: 600;
-  padding: 3px 27px 3px 2px;
-  border: 0;
-  background: none;
-  max-width: 100%;
-  min-width: 0;
+  padding: 5px 12px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.56);
 }
-.task svg {
-  position: absolute;
-  right: 3px;
-  pointer-events: none;
+.task input::placeholder {
+  color: var(--muted);
+  font-weight: 400;
+}
+.task input:focus {
+  outline: 2px solid var(--blue);
+  background: white;
 }
 .choose {
   margin: 6px 0 0;
@@ -484,6 +480,7 @@ nav button {
   width: 43%;
   left: 62%;
   top: 44%;
+  mix-blend-mode: normal;
 }
 .night .Night,
 .night .Dock {
@@ -495,7 +492,7 @@ nav button {
   opacity: 0;
 }
 .night .flight {
-  transform: translate(141%, -40%);
+  transform: translate(153%, -45%) scale(.78);
 }
 .task-summary {
   display: flex;
@@ -872,7 +869,7 @@ dialog input {
   animation: reveal 0.28s both;
 }
 .earned {
-  animation: reveal 0.48s 0.88s both;
+  animation: reveal 0.72s 0.88s both;
 }
 .replay {
   position: absolute;
@@ -935,7 +932,13 @@ dialog input {
 .world .art {
   width: 100px;
   margin: auto;
-  filter: drop-shadow(0 10px 5px #19488421);
+}
+.world .Dune { clip-path: ellipse(48% 47% at 50% 49%); }
+.world .Saturn {
+  clip-path: polygon(2% 60%, 11% 50%, 12% 37%, 19% 22%, 31% 10%, 48% 3%, 64% 5%, 77% 13%, 87% 26%, 96% 25%, 99% 30%, 90% 45%, 87% 62%, 80% 75%, 67% 87%, 54% 92%, 40% 92%, 26% 85%, 17% 71%, 3% 72%);
+}
+.world .Ice {
+  clip-path: polygon(2% 49%, 13% 29%, 21% 25%, 28% 17%, 35% 28%, 50% 1%, 67% 25%, 76% 16%, 90% 33%, 97% 49%, 93% 67%, 81% 84%, 66% 95%, 48% 98%, 29% 94%, 14% 82%, 5% 68%);
 }
 .world b {
   display: block;
@@ -1224,7 +1227,7 @@ dialog input {
     border-radius: 24px;
   }
   .widget {
-    grid-template-columns: 25% 1fr 23%;
+    grid-template-columns: 25% minmax(0, 1fr) 23%;
     padding-inline: 10px;
     gap: 8px;
   }
@@ -1328,7 +1331,7 @@ body.popup .compact .toggle .orbit {
 }
 .Dock {
   clip-path: polygon(
-    0 61%,
+    2% 55%,
     16% 45%,
     69% 40%,
     69% 0,
@@ -1394,7 +1397,7 @@ body.popup .paused + .support .choices button {
   font-size: 14px;
 }
 @media (max-height: 390px) {
-  body.popup .widget {
+  body.popup:not(:has(.desktop-grip)) .widget {
     min-height: 155px;
     padding-block: 8px;
   }
@@ -1406,3 +1409,102 @@ body.popup .paused + .support .choices button {
     margin-top: 4px;
   }
 }
+
+/* The native overlay has no system title bar. Leave its content interactive. */
+body.popup:has(.desktop-grip) {
+  gap: 6px;
+  grid-template-rows: 26px auto;
+}
+.desktop-grip {
+  -webkit-app-region: drag;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  user-select: none;
+}
+.desktop-grip button {
+  -webkit-app-region: no-drag;
+  padding: 2px 8px;
+  background: transparent;
+  color: var(--blue);
+  font-size: 18px;
+}
+
+.study-export {
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.study-export > div {
+  flex: 1 1 280px;
+}
+.study-export p {
+  font-size: 14px;
+  margin: 6px 0 0;
+  line-height: 1.5;
+}
+.study-export a.primary {
+  padding: 12px 18px;
+  border-radius: 24px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+dialog form.end-rating {
+  display: grid;
+  gap: 16px;
+}
+.end-rating input {
+  display: block;
+  margin-top: 6px;
+  width: 100%;
+}
+
+
+/* The 456 × 202 working card stays the same size when the optional controls open. */
+body.popup:has(.desktop-grip) .widget {
+  min-height: 202px;
+  gap: 12px;
+}
+.compact .camera { margin: 5px auto 0; }
+.study-export .link { padding-inline: 4px; }
+.review-title, .events p, .task-summary, .finish h2 { overflow-wrap: anywhere; }
+.shell .pair > div { min-width: 0; }
+.replay { display: flex; gap: 6px; border-radius: 18px; }
+#range { color: var(--muted); }
+.signals { gap: 12px; }
+.camera-controls { gap: 10px; padding: 18px 20px; }
+.camera-controls > div { flex: 1 1 240px; }
+.camera-controls p { line-height: 1.4; font-size: 14px; }
+.flight::after {
+  content: ""; position: absolute; height: 3px; width: 3px; border-radius: 50%;
+  top: 100%; left: 44%; background: #f8b928;
+  box-shadow: 4px 4px #ffc448, -3px 9px #f5b60399, 2px 12px #ffd26088;
+  animation: exhaust .55s linear infinite;
+}
+.night .flight::after { display: none; }
+@keyframes exhaust { to { transform: translateY(8px); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  [data-action="skipLaunch"], .flight::after { display: none; }
+}
+@media (max-width: 790px) {
+  .preview .screen { min-height: 220px; }
+  .history > .pair, .shell > .pair { flex-wrap: wrap; gap: 10px; }
+}
+
+
+.world .art, .night .flight, .night .Dock { isolation: isolate; }
+.world .art { margin-bottom: 10px; }
+.night .flight .Rocket { mix-blend-mode: normal; }
+.chart g:focus circle { stroke: var(--ink); stroke-width: 3; }
+.screen b { max-width: 94%; }
+.choices button { white-space: normal; line-height: 1.15; }
+.reminder::before { content: ""; display:inline-block; width:7px; height:7px; margin-right:5px; border-radius:50%; background:#7392b1; }
+.reminder.enabled::before { background:#00876c; }
+.mode .reminder { font-size:13px; padding-inline:5px; }
+.steps button { height:auto; min-height:52px; }
+.support .saved-step { max-width:100%; color:#005fc0; background:#e0efff; }
+.check-in p { margin:6px 0; }
+dialog progress { width:100%; accent-color:#0674dc; }

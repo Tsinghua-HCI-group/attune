@@ -1,0 +1,11 @@
+# Python 3.11. Only one package must provide cv2.
+aiohttp==3.14.5
+numpy==1.26.4
+scipy==1.17.1
+scikit-learn==1.9.1
+matplotlib==3.11.2
+opencv-contrib-python==4.11.0.86
+mediapipe==0.10.21
+jax==0.4.38
+pyinstaller==6.22.3
+pytest>=8
