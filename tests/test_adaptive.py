@@ -92,6 +92,7 @@ def test_guardrails(timer):
     e.end_wait("cancelled")
     samples(e, 120, 40)
     assert e.current["refocus_prompt"]
+    send(e, "adaptive_shown")
     samples(e, 15)
     assert not e.current["refocus_prompt"]
     assert e.sql.execute("SELECT outcome FROM earth_refocus").fetchone()[0] == "timeout"
@@ -101,6 +102,7 @@ def test_guardrails(timer):
         e.offset += 300000
         samples(e, 120, 40)
         assert e.current["refocus_prompt"]
+        send(e, "adaptive_shown")
         send(e, "dismiss_refocus", decline=True)
     e.offset += 300000
     samples(e, 120, 40)

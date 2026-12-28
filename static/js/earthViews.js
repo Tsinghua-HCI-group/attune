@@ -110,6 +110,7 @@ export function home(state, plan) {
       <div class="mode">${button("mode", ICONS.camera + (plan.camera ? "Camera on" : "Timer only"), "link", `aria-pressed="${plan.camera}"`)}
         ${reminderButton(state, plan.camera)}${button("details", "Details", "link")}</div>
       ${button("start", ICONS.play + "Start focus", "primary")}
+      ${button("reminders","Automatic check-ins · " + (state.reminders.checkins && state.reminders.automatic ? "On" : "Off"),"link probe-link")}
     </section>
     <section class="summary">
       <div class="card today"><div><small>Today</small><strong>${duration(today.active)}</strong></div>
@@ -130,8 +131,8 @@ export function home(state, plan) {
 
 function reminderButton(state, camera) {
   const r = state.reminders;
-  const active = r.automatic && r.ready && camera;
-  return button("reminders", active ? "Adaptive" : "Passive",
+  const active = r.automatic && !r.muted && (r.ready || r.checkins) && camera;
+  return button("reminders", r.muted && state.session ? "Muted" : active && r.checkins ? "Check-ins" : active ? "Adaptive" : "Passive",
     "link reminder" + (active ? " enabled" : ""), 'title="Refocus reminder settings"');
 }
 
@@ -170,11 +171,33 @@ export function widget(state, compact, panel) {
       <div class="side">${button("collapse", ICONS.chevronDown, "round", 'aria-label="Collapse"')}
         ${paused ? status(state.camera) : ""}${tools}${button("stop", ICONS.stop + "Stop")}</div>
     </section>
-    ${support(s, panel)}
+    ${state.pending_probe?.mine ? probeCard() : support(s, panel)}
     <div class="utilities">
       ${!window.attuneDesktop?.widget && window === window.top && !window.opener ? button("pop", "↗ Float", "link") : ""}${reminderButton(state,state.camera)}${button("note", "Next step", "link")}
       ${paused ? "" : button("assistant", ICONS.chat + "Ask AI", "link")}${button("History", "History", "link")}
     </div></div>`;
+}
+
+function probeCard() {
+  return `<section class="glass probe" aria-label="Quick check-in">
+    <div class="pair"><b>Quick check-in</b><small>Timer running</small></div>
+    <p>Think about the past few moments.</p>
+    <fieldset><legend>How focused were you on your task?</legend>
+      <div class="probe-score">${[1,2,3,4,5,6].map(n=>button("probeScore",n,"",'aria-pressed="false"')).join("")}</div>
+      <div class="pair"><small>1 On task</small><small>6 Off task</small></div>
+    </fieldset>
+    <fieldset><legend>How mentally fatigued did you feel?</legend>
+      <div class="pair"><input class="unset" id="probe-fatigue" type="range" aria-label="Mental fatigue" aria-valuetext="Not answered" min="0" max="100" step="1"><output for="probe-fatigue">—</output></div>
+      <div class="pair"><small>0 Not at all</small><small>100 Extreme</small></div>
+    </fieldset>
+    <label for="probe-context">What were you doing? <small>Optional</small></label>
+    <select id="probe-context"><option value="">Choose an activity</option>
+      <option value="computer">Working on the computer</option><option value="materials">Checking other material or a second screen</option>
+      <option value="waiting_ai">Waiting for an AI reply</option><option value="phone">Using my phone</option>
+      <option value="away">Briefly away</option><option value="other">Other</option>
+    </select>
+    <div class="pair">${button("probeMute","Mute this session","link")}${button("probeSkip","Skip")}${button("probeSubmit","Submit","primary","disabled")}</div>
+  </section>`;
 }
 
 function support(s, panel) {
@@ -333,22 +356,30 @@ function chart(data, question, minimum, maximum, color) {
   const sx = (t) => 42 + (384 * t) / end;
   const sy = (v) => 166 - (140 * (v - minimum)) / (maximum - minimum);
   let previous;
-  const points = data.answers
-    .filter((a) => a.question === question)
+  const ratings = data.rating_points.filter(a => a.question === question);
+  const process = ratings.filter(a => a.source !== "end");
+  const shown = process.filter(a => a.shown).length;
+  const answered = process.filter(a => a.value != null).length;
+  const pauses = data.events.filter(e => e.kind === "Pause").map(e => e.at_ms);
+  const points = ratings
     .map((a) => {
       if (a.value === null) {
         previous = null;
         return "";
       }
-      const x = sx(a.request_ms),
-        y = sy(a.value);
-      const line = previous
-        ? `<line x1="${previous.x}" y1="${previous.y}" x2="${x}" y2="${y}" stroke="${color}" stroke-width="2.5" stroke-dasharray="5 4"/>`
+      const x = sx(a.at_ms), y = sy(a.value);
+      const finish = a.source === "end";
+      const line = !finish && previous && !pauses.some(t=>t>=previous.time && t<=a.at_ms)
+        ? `<line x1="${previous.x}" y1="${previous.y}" x2="${x}" y2="${y}" stroke="${color}" stroke-width="2" stroke-dasharray="5 4"/>`
         : "";
-      previous = { x, y };
-      return `${line}<g tabindex="0" aria-label="${precise(a.request_ms)}, ${a.value}"><title>${precise(a.request_ms)} · ${a.value}</title>
-      <circle cx="${x}" cy="${y}" r="6" fill="${color}" stroke="white"/>
-      <text x="${x}" y="${y - 10}" fill="${color}" font-weight="bold">${a.value}</text></g>`;
+      previous = { x, y, time:a.at_ms };
+      const source = {ai:"Ask AI",end:"Session end",closure_rise:"Check-in · closure rise",
+        visibility_return:"Check-in · visibility return",scheduled_control:"Control"}[a.source] || "Check-in";
+      const label = precise(a.at_ms) + " · " + a.value + " · " + source;
+      const shape = finish ? '<path d="M0 -7 L7 0 L0 7 L-7 0Z" fill="#ad5700"/>'
+        : a.source === "ai" ? '<circle r="6" fill="#0067c8"/>' : '<rect x="-6" y="-6" width="12" height="12" rx="2" fill="#008479"/>';
+      return `${line}<g transform="translate(${x} ${y})" tabindex="0" aria-label="${label}"><title>${label}</title>
+        ${shape}<text y="-10" fill="${color}" font-weight="bold">${a.value}</text></g>`;
     })
     .join("");
   return `<svg viewBox="0 0 460 212" class="chart" text-anchor="middle">
@@ -359,7 +390,7 @@ function chart(data, question, minimum, maximum, color) {
       )
       .join("")}
     ${[0, 1, 2, 3].map((i) => `<text x="${sx((i * end) / 3)}" y="197">${elapsed((i * end) / 3)}</text>`).join("")}
-    ${points || '<text x="238" y="88">No ratings</text>'}</svg>`;
+    ${points}</svg><small>${answered ? "" : "No in-session ratings · "}${shown} shown · ${answered} answered</small>`;
 }
 
 export function review(data) {
@@ -374,6 +405,11 @@ export function review(data) {
     <div class="columns"><div class="card"><h2>Attention</h2><small>1 on task　·　6 off task</small>
       ${chart(data, 1, 1, 6, "#0067c8")}</div><div class="card"><h2>Mental fatigue</h2><small>0–100</small>
       ${chart(data, 2, 0, 100, "#008495")}</div></div>
+    <p class="rating-legend">● Ask AI　<span>■ Check-in</span>　<b>◆ Session end</b><br>
+      <small>Points are actual responses. Dashed lines are visual guides only.</small></p>
+    ${data.probes?.length ? `<div class="card events"><h2>Automatic check-ins</h2>
+      ${data.probes.map(p=>`<p>${precise(p.shown_ms ?? p.trigger_ms)} · ${esc(p.source)} · ${esc(p.status)}
+      ${p.suppression_reason ? " · " + esc(p.suppression_reason) : ""}${p.context_code ? " · " + esc(p.context_code) : ""}</p>`).join("")}</div>` : ""}
     ${data.refocus?.length ? `<div class="card events"><h2>Refocus</h2>
       ${data.refocus.map((r) => `<p>${precise(r.started_ms ?? r.offered_ms)} · ${r.source === "adaptive" ? "Adaptive · " : ""}${esc(r.step || "Suggestion")}
       · ${esc(r.outcome || "Pending")}${r.duration_ms == null ? "" : " · " + precise(r.duration_ms)}

@@ -48,13 +48,17 @@ def main() -> None:
     parser.add_argument("--native-camera", action="store_true", help="Enable direct OpenCV webcam worker thread")
     parser.add_argument("--open-widget", action="store_true", help="Auto-launch compact desktop widget window")
     parser.add_argument("--earth-demo", action="store_true", help="Temporary Earth demo with adjustable time and example AI replies")
+    parser.add_argument("--ema-test", action="store_true", help="Isolated local check-in test with simulated triggers")
     args = parser.parse_args()
+    if args.ema_test and (getattr(sys, "frozen", False) or args.earth_demo or args.seed_demo or args.host not in ("127.0.0.1", "localhost")):
+        parser.error("--ema-test requires a standalone local test server")
 
     logging.basicConfig(level=logging.INFO, format="[%(asctime)s] %(levelname)s %(name)s: %(message)s")
 
-    demo_dir = tempfile.TemporaryDirectory() if args.earth_demo else None
+    demo_dir = tempfile.TemporaryDirectory() if args.earth_demo or args.ema_test else None
     db_path = Path(demo_dir.name) / "demo.db" if demo_dir else Path(args.db)
     app = create_app(db_path=db_path, enable_native_camera=args.native_camera, earth_demo=args.earth_demo)
+    app[ATTUNE_APP_KEY].earth.ema.dev = args.ema_test
     if args.seed_demo:
         res = seed_pilot_demo_data(app[ATTUNE_APP_KEY].db)
         print(f"Seeded pilot demo dataset: {res}")

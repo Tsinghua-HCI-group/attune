@@ -26,7 +26,11 @@ module.exports = async (main, getWidget, backend, origin) => {
   await wait(async () => (await task()) === '', 'ignore legacy task');
   require('node:fs').writeFileSync(require('node:path').join(app.getPath('userData'), 'home.png'),
     (await main.webContents.capturePage()).toPNG());
+  assert.equal(await run('fetch("/api/earth").then(r=>r.json()).then(d=>d.ema_test)'), false);
   await click(main, 'reminders');
+  assert.equal(await run('fetch("/api/earth").then(r=>r.json()).then(d=>d.reminders.checkins)'), false);
+  await click(main, 'toggleCheckins');
+  await click(main, 'toggleCheckins');
   await click(main, 'setPassive');
   assert.equal(await run('fetch("/api/earth").then(r=>r.json()).then(d=>d.reminders.automatic)'), false);
   await click(main, 'reminders');
@@ -54,12 +58,18 @@ module.exports = async (main, getWidget, backend, origin) => {
       const response = await window.realFetch(...args);
       if (args[0] !== '/api/earth') return response;
       const data = await response.json();
-      data.session.refocus_prompt = {id:'fixture', phase:'offer', automatic:true};
+      if (window.checkFixture) data.pending_probe = {probe_id:'isolated',mine:true,shown:true};
+      else data.session.refocus_prompt = {id:'fixture', phase:'offer', automatic:true};
       data.reminders.ready = data.camera = true;
       return Response.json(data);
     }; void 0`);
   await wait(() => win.webContents.executeJavaScript('!!document.querySelector(".check-in")'), 'automatic expansion');
   await snapshot('adaptive');
+  await win.webContents.executeJavaScript('window.checkFixture=true');
+  await wait(() => win.webContents.executeJavaScript('!!document.querySelector(".probe")'), 'quick check-in');
+  await snapshot('quick');
+  assert(await win.webContents.executeJavaScript('document.querySelector(".probe [data-action=probeSubmit]").disabled'));
+  console.log('PASS: automatic check-in settings, expanded card and unselected answers');
   await win.webContents.executeJavaScript('window.fetch = window.realFetch; void 0');
   await wait(() => win.webContents.executeJavaScript('!!document.querySelector(".compact")'), 'restore on expiry');
   await click(win, 'collapse');

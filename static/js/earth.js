@@ -30,6 +30,26 @@ let data,
   compact = false,
   opened = 0;
 let cameraFromFloat = false, restoreCompact = false;
+const client = crypto.randomUUID();
+let probeRequest = false, lastOffer = "";
+function viewState() {
+  if (document.hidden) return "hidden";
+  if (panel || dialog.open || !document.getElementById("assistant").hidden) return "busy";
+  if (page !== "Focus" || (floating && !floating.closed)) return "hidden";
+  return popup ? "widget" : "visible";
+}
+function headers() {
+  return {"Content-Type":"application/json","X-Attune-Client":client,"X-Attune-View":viewState()};
+}
+async function deliverProbe() {
+  const p = data?.pending_probe;
+  if (!p || probeRequest || busy || !["visible","widget"].includes(viewState())) return;
+  if (!p.available && (!p.mine || p.shown || !root.querySelector(".probe")?.getClientRects().length)) return;
+  probeRequest = true;
+  try {
+    await command(p.available ? "probe_claim" : "probe_shown", {probe_id:p.probe_id,visible:true,widget:!!popup});
+  } finally { probeRequest = false; }
+}
 let busy = false,
   alertTimer,
   floating,
@@ -100,7 +120,9 @@ function planCamera() {
   previewError = "";
   modal(`<div class="symbol">${ICONS.camera}</div><h2>Camera &amp; input activity</h2>
     <p>Camera stays on during pauses. Eye measurements and time since input in this app are stored locally.
-    ${data.reminders.automatic ? "After 10 valid minutes, eye changes can trigger optional Refocus reminders." : "Automatic reminders are off."}
+    ${!data.reminders.automatic ? "Automatic reminders are off." : data.reminders.checkins ?
+      "Optional check-ins may appear when tracking resumes, even while learning your baseline." :
+      "After 10 valid minutes, eye changes can trigger optional Refocus reminders."}
     No video, screen images or key content are saved.</p>
     <p>Preview is not saved. Turn the camera off at any time. Device access is separate from study participation.
     Records stay on this device until deleted. Manage eye data in History.</p>
@@ -152,6 +174,7 @@ function paint() {
 }
 
 function render() {
+  const keep = data.pending_probe?.mine ? root.querySelector(".probe") : null;
   const previous = root.querySelector(".toggle .orbit");
   const before = previous?.getBoundingClientRect();
   const oldShip = previous && getComputedStyle(previous.querySelector(".flight")).transform;
@@ -169,11 +192,22 @@ function render() {
     root.innerHTML = `<div class="glass support"><h3>Take a break</h3><strong id="rest" class="timer"></strong>${button("endBreak", "Back to focus", "primary")}</div>`;
   else if (page === "Finish" && selected) root.innerHTML = completion(data, selected);
   else root.innerHTML = home(data, plan);
+  if (keep) root.querySelector(".probe")?.replaceWith(keep);
+  if (data.ema_test && !document.querySelector(".demo")) {
+    const tools = document.createElement("aside");
+    tools.className = "demo";
+    tools.innerHTML = `TEST ONLY · Temporary data ${button("simulate","Simulate check-in")} ${button("jump","+6 min","","data-sec=360")}`;
+    document.body.append(tools);
+  }
   if (data.demo && !document.querySelector(".demo")) {
     const controls = document.createElement("aside");
     controls.className = "demo";
     controls.innerHTML = `Demo · temporary data ${button("seek", "Jump to…")} ${[1, 30, 120, 732, 960, 1680].map((n) => button("jump", "+" + time(n * 1000), "", `data-sec="${n}"`)).join("")}`;
     document.body.append(controls);
+  }
+  if (data.ema_test) {
+    const dev = document.querySelector(".demo");
+    dev.querySelectorAll("button").forEach(b=>b.disabled = !s);
   }
   const launch = root.querySelector(".launch");
   if (launch) {
@@ -227,6 +261,9 @@ function update(next) {
     prev?.refocus?.id !== s?.refocus?.id ||
     prev?.refocus_prompt?.id !== s?.refocus_prompt?.id ||
     prev?.refocus_prompt?.phase !== s?.refocus_prompt?.phase ||
+    data.pending_probe?.mine !== next.pending_probe?.mine ||
+    data.reminders.checkins !== next.reminders.checkins ||
+    data.reminders.muted !== next.reminders.muted ||
     data.reminders.ready !== next.reminders.ready ||
     data.reminders.automatic !== next.reminders.automatic ||
     data.camera !== next.camera ||
@@ -236,10 +273,10 @@ function update(next) {
   if (data?.camera && !next.camera && camera.stream) camera.stop();
   if (!data || Boolean(prev) !== Boolean(s)) desktop?.active(!!s);
   const offered = s?.refocus_prompt?.automatic && s.refocus_prompt.phase === "offer";
-  if (offered && prev?.refocus_prompt?.id !== s.refocus_prompt.id && compact) {
+  if ((offered || next.pending_probe?.mine) && compact) {
     restoreCompact = true;
     compact = false;
-  } else if (!offered && restoreCompact) {
+  } else if (!offered && !next.pending_probe?.mine && restoreCompact) {
     compact = !!s && !s.refocus && !s.refocus_prompt && !panel && s.status === "running";
     restoreCompact = false;
   }
@@ -267,10 +304,19 @@ function update(next) {
   }
   if (changed) render();
   else paint();
+  const card = root.querySelector(".probe");
+  if (card) card.inert = !next.pending_probe?.shown;
+  if (next.pending_probe && !next.pending_probe.shown) requestAnimationFrame(deliverProbe);
+  if (offered && lastOffer !== s.refocus_prompt.id && root.querySelector(".check-in") &&
+      ["visible","widget"].includes(viewState())) {
+    lastOffer = s.refocus_prompt.id;
+    apiRequest("/api/earth", {method:"POST",headers:headers(),body:{action:"adaptive_shown",
+      attempt_id:lastOffer,session_id:s.session_id}}).catch(()=>{lastOffer="";});
+  }
 }
 async function sync(payload) {
   const id = ++latestRequest;
-  const next = await apiRequest("/api/earth", payload ? { method: "POST", body: payload } : {});
+  const next = await apiRequest("/api/earth", {headers: headers(), ...(payload ? {method:"POST", body:payload} : {})});
   if (id === latestRequest) update(next);
 }
 async function command(action, fields = {}) {
@@ -335,7 +381,33 @@ async function act(btn) {
   const label = btn.textContent;
   const s = data.session;
   const attempt_id = s?.refocus?.id ?? s?.refocus_prompt?.id ?? null;
+  const probe_id = data.pending_probe?.probe_id;
+  if (data.pending_probe && !action.startsWith("probe") && !["pause","stop","confirm","simulate"].includes(action)) {
+    await command("probe_interrupt", {probe_id});
+    if (["mark","refocus"].includes(action)) compact = false;
+    if (action === "collapse") {compact=true;render();return;}
+  }
   switch (action) {
+    case "simulate":
+      if (!s) notify("Start a timer first.");
+      else await command("probe_simulate");
+      break;
+    case "probeScore":
+      for (const b of root.querySelectorAll(".probe-score button")) b.setAttribute("aria-pressed", String(b === btn));
+      probeTouched();
+      break;
+    case "probeSkip":
+    case "probeMute":
+      await command(action === "probeSkip" ? "probe_skip" : "probe_mute", {probe_id});
+      break;
+    case "probeSubmit": {
+      const q1 = root.querySelector('.probe-score [aria-pressed="true"]');
+      const q2 = root.querySelector("#probe-fatigue");
+      await command("probe_submit", {probe_id, q1:q1 ? Number(q1.textContent) : null,
+        q2:q2.classList.contains("unset") ? null : Number(q2.value),
+        context:root.querySelector("#probe-context").value || null});
+      break;
+    }
     case "Focus":
     case "History":
     case "Universe":
@@ -389,16 +461,22 @@ async function act(btn) {
     case "reminders": {
       const r = data.reminders;
       const minutes = Math.floor(r.required_ms / 60000);
-      modal(`<h2>Refocus reminders</h2>
+      modal(`<h2>Reminders &amp; check-ins</h2>
         <p>${r.ready ? "Baseline " + r.baseline_pct + "% · Reminder threshold " + r.threshold_pct + "%"
           : "Passive · " + time(Math.floor(r.valid_ms / 1000)*1000) + " of " + minutes + " min of valid eye data"}</p>
         <progress max="${r.required_ms}" value="${r.valid_ms}"></progress>
-        <p>Auto switches to Adaptive after ${minutes} valid minutes across sessions. Two minutes of higher eye closure can prompt a check-in. Timer only stays passive.</p>
-        <p>At most 3 per hour, at least 5 minutes apart. Prompts close after 15 seconds.</p>
+        <p>Auto learns your baseline across sessions. With check-ins off, higher eye closure can suggest Refocus. Always passive disables both.</p>
+        ${button("toggleCheckins","Automatic check-ins · " + (r.checkins ? "On" : "Off"), "setting", `aria-pressed="${r.checkins}"`)}
+        <p>When enabled, two optional questions may appear after eye tracking resumes, even while learning your baseline. Timer only stays passive.</p>
+        <p>Max 3 per hour, 5 minutes apart. Check-ins close after 15 seconds untouched, or 60 seconds after opening if used.</p>
         ${button("setAuto", r.automatic ? "✓ Auto" : "Auto", r.automatic ? "primary" : "")}
         ${button("setPassive", !r.automatic ? "✓ Always passive" : "Always passive", !r.automatic ? "primary" : "")}`);
       break;
     }
+    case "toggleCheckins":
+      await command("checkins",{enabled:!data.reminders.checkins});
+      await act({dataset:{action:"reminders"}});
+      break;
     case "setAuto":
     case "setPassive":
       dialog.close();
@@ -638,6 +716,27 @@ document.addEventListener("click", async (e) => {
     busy = false;
   }
 });
+function probeTouched() {
+  const card = root.querySelector(".probe");
+  if (!card || !data.pending_probe?.mine) return;
+  card.querySelector('[data-action="probeSubmit"]').disabled = !card.querySelector('.probe-score [aria-pressed="true"], #probe-fatigue:not(.unset)');
+  if (card.dataset.touched) return;
+  card.dataset.touched = "yes";
+  apiRequest("/api/earth", {method:"POST",headers:headers(), body:{action:"probe_touch",
+    session_id:data.session.session_id,probe_id:data.pending_probe.probe_id}}).catch(()=>delete card.dataset.touched);
+}
+function probeInput(e) {
+  if (e.target.id === "probe-fatigue") {
+    e.target.classList.remove("unset");
+    e.target.setAttribute("aria-valuetext", e.target.value);
+    root.querySelector(".probe output").textContent = e.target.value;
+    probeTouched();
+  } else if (e.target.id === "probe-context") probeTouched();
+}
+root.addEventListener("pointerdown", e=>{if (e.target.closest(".probe")) probeTouched();});
+root.addEventListener("keydown", e=>{if (e.target.closest(".probe")) probeTouched();});
+root.addEventListener("input",probeInput);
+root.addEventListener("click",probeInput);
 root.addEventListener("input", (e) => {
   if (e.target.id === "task") plan.task = e.target.value;
 });
@@ -653,7 +752,7 @@ document.addEventListener("visibilitychange", () => {
 });
 async function poll() {
   try {
-    if (!busy) await sync();
+    if (!busy && !probeRequest) await sync();
   } catch {
     camera.stop();
     notify("Local server disconnected. Reconnecting…");

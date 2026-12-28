@@ -169,7 +169,9 @@ class Camera:
                         tel["closure_threshold"],
                     ),
                 )
-                earth.adaptive.observe(capture - earth.origin, interval, self.ready, tel["is_closed"], paused)
+                if transition == session.get("transition_ms", 0):
+                    earth.adaptive.observe(capture - earth.origin, interval, self.ready, tel["is_closed"], paused,
+                                           tel["blink_detected"], tel["algorithm"])
         return tel
 
 
@@ -223,7 +225,10 @@ def install(app, earth):
     app.on_shutdown.append(close_cameras)
 
     async def state(request):
-        result = earth.state()
+        client = request.headers.get("X-Attune-Client", "")[:100]
+        if client and earth.current:
+            earth.ema.presence(client, request.headers.get("X-Attune-View", ""))
+        result = earth.state(client)
         result["clock_ms"] = earth.now()
         return web.json_response(result)
 
@@ -233,6 +238,12 @@ def install(app, earth):
         body = await request.json()
         if not isinstance(body, dict):
             raise TypeError("Expected an action.")
+        if str(body.get("action", "")).startswith("probe_"):
+            body["client"] = request.headers.get("X-Attune-Client", "")[:100]
+        if body.get("action") in ("probe_claim", "probe_shown"):
+            view = request.headers.get("X-Attune-View")
+            body["visible"] = view in ("visible","widget") and body.get("visible") is True
+            body["widget"] = view == "widget"
         earth.command(body)
         return await state(request)
 

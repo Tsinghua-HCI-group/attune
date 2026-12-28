@@ -6,7 +6,7 @@ import time
 import uuid
 
 from .db import epoch_ms
-from . import refocus
+from . import refocus, ema
 from .adaptive import Adaptive
 from .earth_export import before_request
 
@@ -62,11 +62,13 @@ class Earth:
         """)
         self.sql.executescript(refocus.SCHEMA)
         self._codes = {}
+        self.sql.executescript(ema.SCHEMA)
+        self.ema = ema.EMA(self)
         self.adaptive = Adaptive(self)
         with self.sql:
             # Preserve existing samples. Blank columns mean unavailable in older versions.
             additions = {
-                "earth_codes": {"automatic": "INTEGER DEFAULT 1"},
+                "earth_codes": {"automatic": "INTEGER DEFAULT 1", "checkins": "INTEGER DEFAULT 0"},
                 "earth_refocus": {key: "REAL" for key in ("baseline_pct","threshold_pct","prior_pct","recent_pct")},
                 "earth_eyes": {"blink": "INTEGER", "long_closure": "INTEGER",
                                "blink_rate_60s": "REAL", "closure_threshold": "REAL"},
@@ -75,6 +77,8 @@ class Earth:
                                    "vision_algorithm": "TEXT", "end_attention": "INTEGER",
                                    "end_fatigue": "INTEGER", "rated_ms": "INTEGER"},
             }
+            additions["earth_refocus"]["shown_ms"] = "INTEGER"
+            additions["earth_sessions"].update(checkins_start="INTEGER",control_target_ms="INTEGER")
             for table, fields in additions.items():
                 existing = {row["name"] for row in self.sql.execute(f"PRAGMA table_info({table})")}
                 for name, kind in fields.items():
@@ -85,6 +89,8 @@ class Earth:
             )
             self.sql.execute("UPDATE earth_events SET pause_id=id WHERE kind='Pause' AND pause_id IS NULL")
             self.sql.execute("UPDATE earth_wait SET status='interrupted' WHERE status='pending'")
+            self.sql.execute("UPDATE earth_probes SET status='cancelled' WHERE status IN ('pending','shown')")
+            self.sql.execute("UPDATE earth_probe_answers SET status='cancelled' WHERE status='pending'")
             # Crash recovery: exact interruption time is unknown.
             self.sql.execute("UPDATE earth_refocus SET outcome='interrupted' WHERE outcome IS NULL")
             if RETENTION_DAYS is not None:
@@ -109,7 +115,7 @@ class Earth:
                 self._codes[pid] = self.sql.execute(
                     "SELECT code FROM earth_codes WHERE participant_id=?", (pid,)
                 ).fetchone()[0]
-        return self._codes[pid]
+        return "TEST-ONLY" if self.ema.dev else self._codes[pid]
 
     def rows(self, query, args=()):
         return [dict(row) for row in self.sql.execute(query, args)]
@@ -141,6 +147,7 @@ class Earth:
             s["active_ms"] = min(s["target_ms"], elapsed - s["paused_ms"])
         s["elapsed_ms"] = s["active_ms"] + s["paused_ms"]
         with self.sql:
+            self.ema.tick()
             prompt = s.get("refocus_prompt")
             if (prompt and prompt.get("automatic") and prompt["phase"] == "offer"
                     and s["elapsed_ms"] >= prompt["expires_ms"]):
@@ -152,6 +159,7 @@ class Earth:
 
     def finish(self, status):
         s = self.current
+        self.ema.cancel()
         refocus.close(self, status)
         self.end_wait(status)
         s["ended_ms"] = s["started_ms"] + s["elapsed_ms"]
@@ -189,7 +197,7 @@ class Earth:
         elif self.camera.participant != self.participant():
             raise ValueError("Participant changed. Please reopen the preview.")
         self.adaptive.load()
-        self.adaptive.reset()
+        self.ema.new_session()
         sid = uuid.uuid4().hex
         self.sql.execute(
             """INSERT INTO earth_sessions
@@ -203,6 +211,7 @@ class Earth:
         self.origin = self.now()
         self.break_until = self.saved_at = 0
         self.current.update(steps=refocus.suggestions(task), elapsed_ms=0, wait_id=None, pause_id=None, reason=None, refocus=None, refocus_prompt=None)
+        self.ema.start(camera)
         self.event("start", "Camera on" if camera else "Timer only")
         if camera:
             self.camera.begin()
@@ -213,13 +222,19 @@ class Earth:
 
     def command(self, data):
         action = data["action"]
-        if action == "advance" and self.demo:
+        if not isinstance(action, str):
+            raise ValueError("Invalid action.")
+        if action == "advance" and (self.demo or self.ema.dev):
             self.offset += max(0, int(data["ms"]))
         self.tick()
         with self.sql:
             s = self.current
             if action == "start":
                 self.start(data)
+            elif action == "checkins" and data.get("session_id") == (s and s["session_id"]):
+                self.ema.configure(data["enabled"])
+            elif action.startswith("probe_"):
+                self.ema.action(data)
             elif action == "reminders":
                 if data.get("session_id") == (s and s["session_id"]):
                     self.adaptive.configure(data.get("automatic"))
@@ -247,16 +262,21 @@ class Earth:
                     s["note"] = note
             elif action == "break" and not s:
                 self.break_until = self.now() + 600000 if data["start"] else 0
-            elif action == "advance" and self.demo:
+            elif action == "advance" and (self.demo or self.ema.dev):
                 pass
             elif not s or s["session_id"] != data.get("session_id"):
                 return
+            elif action == "adaptive_shown":
+                prompt = s.get("refocus_prompt")
+                if prompt and prompt.get("automatic") and prompt["id"] == data.get("attempt_id"):
+                    self.sql.execute("""UPDATE earth_refocus SET shown_ms=COALESCE(shown_ms,?)
+                                      WHERE attempt_id=?""", (s["elapsed_ms"],prompt["id"]))
             elif action == "stop":
                 self.finish("stopped")
             elif action == "camera_off":
                 self.disconnect("Camera off")
             elif action == "pause" and s["status"] == "running":
-                self.adaptive.reset()
+                self.ema.cancel()
                 refocus.close(self, "paused")
                 self.end_wait("paused")
                 s.update(status="paused", transition_ms=s["elapsed_ms"], refocus=None, reason=None, pause_id=self.event("Pause"))
@@ -276,6 +296,8 @@ class Earth:
                     )
                     s["reason"] = data["label"]
             elif s["status"] == "running":
+                if action in ("mark", "refocus") and self.ema.pending:
+                    self.ema.close("interrupted")
                 if action == "cancel_wait" and data.get("wait_id"):
                     self.end_wait("cancelled", data["wait_id"])
                 elif action == "mark" and data["label"] in MARKS:
@@ -297,6 +319,7 @@ class Earth:
     def disconnect(self, reason):
         if self.current and self.camera:
             with self.sql:
+                self.ema.cancel()
                 self.adaptive.cancel("disconnected")
                 self.event(reason)
         self.release_camera()
@@ -309,6 +332,8 @@ class Earth:
         wait = uuid.uuid4().hex
         count = 3 if random.random() < DIFFICULTY_PROBABILITY else 2
         with self.sql:
+            if self.ema.pending:
+                self.ema.close("interrupted" if self.ema.pending["shown_ms"] is not None else "suppressed", "busy")
             self.adaptive.cancel("ai_wait")
             self.end_wait("cancelled")
             event = self.event("AI waiting")
@@ -371,7 +396,7 @@ class Earth:
             (value, status, s["elapsed_ms"], wait, q),
         )
 
-    def state(self):
+    def state(self, client=None):
         self.tick()
         pid = self.participant()
         history = self.rows(
@@ -381,6 +406,8 @@ class Earth:
         )
         return {
             "session": self.current,
+            "pending_probe": self.ema.state(client),
+            "ema_test": self.ema.dev,
             "reminders": self.adaptive.state(),
             "history": history,
             "study_code": self.study_code(),
@@ -406,6 +433,19 @@ class Earth:
             "SELECT * FROM earth_wait WHERE session_id=? ORDER BY request_ms,question", (sid,)
         )
         result = {"session": dict(session), "events": events, "answers": answers}
+        result["probes"] = self.rows("SELECT * FROM earth_probes WHERE session_id=? ORDER BY trigger_ms", (sid,))
+        probes = self.rows("""SELECT a.*, p.source, p.shown_ms FROM earth_probes p
+            JOIN earth_probe_answers a USING(probe_id) WHERE session_id=? ORDER BY shown_ms,question""", (sid,))
+        result["probe_answers"] = probes
+        points = [dict(question=a["question"], value=a["value"], at_ms=a["request_ms"], source="ai",
+                       shown=a["shown_ms"] is not None) for a in answers if a["question"] <= 2]
+        points.extend(dict(question=a["question"], value=a["value"], at_ms=a["shown_ms"], source=a["source"],
+                           shown=True) for a in probes)
+        if session["rated_ms"] is not None:
+            for q, field in enumerate(("end_attention", "end_fatigue"), 1):
+                points.append(dict(question=q, value=session[field], at_ms=session["active_ms"]+session["paused_ms"],
+                                   source="end", shown=True))
+        result["rating_points"] = sorted(points, key=lambda a: (a["question"],a["at_ms"]))
         result["signals"] = dict(self.sql.execute(
             """SELECT COUNT(*) AS samples, SUM(valid) AS valid, COALESCE(SUM(interval_ms*valid),0) AS valid_ms,
                ROUND(AVG(CASE WHEN valid THEN (ear_left+ear_right)/2 END),3) AS ear,

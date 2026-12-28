@@ -1,6 +1,6 @@
 # Attune. — Low-Burden Multimodal Cognitive Fatigue Sensing & Session Study (v0.9.0)
 
-[桌面试用](desktop/START.txt) · [打包与数据交付](desktop/README.md) · [地球版 V2 逐项验收](docs/EARTH_GUIDE_V2_QA.md)
+[自动状态问卷](docs/CHECK_INS.md) · [桌面试用](desktop/START.txt) · [打包与数据交付](desktop/README.md) · [地球版 V2 逐项验收](docs/EARTH_GUIDE_V2_QA.md)
 
 
 **Team 7** — Chen Ruoqu (陈若蕖) · Luo Keyun (骆科运) · Bo Jiawei (薄佳为) · Wang Yiying (王伊莹)

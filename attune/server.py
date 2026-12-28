@@ -379,6 +379,13 @@ class AttuneApp:
                     self.earth.sql.execute("""UPDATE earth_refocus SET baseline_pct=NULL,threshold_pct=NULL,
                         prior_pct=NULL,recent_pct=NULL WHERE session_id IN
                         (SELECT session_id FROM earth_sessions WHERE participant_id=?)""", (pid,))
+                    self.earth.sql.execute("""UPDATE earth_probes SET baseline_pct=NULL,threshold_pct=NULL,
+                        prior_pct=NULL,recent_pct=NULL,prior_valid_ms=NULL,recent_valid_ms=NULL,
+                        window_start_ms=NULL,window_end_ms=NULL,loss_start_ms=NULL,return_ms=NULL,
+                        blink_rate=NULL,prior_blink_rate=NULL,blink_threshold=NULL,blink_baseline=NULL
+                        WHERE session_id IN (SELECT session_id FROM earth_sessions WHERE participant_id=?)""", (pid,))
+                    self.earth.sql.execute("DELETE FROM earth_blink_baseline WHERE participant_id=?", (pid,))
+                    self.earth.ema.cancel()
                     self.earth.adaptive.profile = None
                     if self.earth.current and self.earth.participant() == pid:
                         self.earth.current.update(eye_open=None, eye_closed=None)

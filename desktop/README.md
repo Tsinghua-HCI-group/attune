@@ -33,7 +33,7 @@ release.py 启动打包后的应用，使用临时空白档案验证主浮窗同
 每名测试人员在独立系统账户中使用同一档案。History 显示固定研究编号，用于区分各测试人员。
 结束本轮后可选择填写自评。点击 Export study ZIP 保存当前档案全部已结束的 Earth 会话。
 请只收集这个研究 ZIP。个人 JSON 可能包含私人文字。若多人共用同一个档案，记录会混在一起。
-每个 ZIP 有 sessions、events、eyes、ratings、refocus 五份 CSV、说明和行数清单。
+每个 ZIP 有 sessions、events、eyes、ratings、refocus、probes、probe_answers 七份 CSV、说明和行数清单。
 重复收到同一人的包时，用新包替换旧包。结束自评在 sessions 中，等待 AI 时的评分在 ratings 中。
 不需要 Ollama 就可以采集结束自评。纯计时不会记录眼部或空闲样本。
 研究包包含精确时间，使用随机代号，不能视为完全匿名。文件保留在本机，应用不自动上传。
@@ -43,4 +43,6 @@ retry_of 可追溯前一次尝试。用 mark_id 关联 events.csv 的 event_id�
 用户点 Finish 或 Continue 后，可选择是否已回到任务，自评不会暂停主计时。
 pre 和 post 窗口最多各一分钟，不复制逐帧数据。分析前请检查覆盖率、窗口长度及相邻尝试是否重叠。
 
-v3 用 pause_id 关联暂停与恢复，wait_id 关联 AI 事件和评分。ratings.csv 给出请求前 60 秒有效时长、暂停期间有效时长、覆盖率和闭眼比例。个人校准值和结束时间见 sessions.csv。缺失值留空，0 可能是有效回答。详见包内 README.txt。
+v4 用 pause_id 关联暂停与恢复，wait_id 关联 AI 事件和评分。ratings.csv 给出请求前 60 秒有效时长、暂停期间有效时长、覆盖率和闭眼比例。个人校准值和结束时间见 sessions.csv。缺失值留空，0 可能是有效回答。详见包内 README.txt。
+
+[自动问卷开关、测试入口与 v4 数据说明](../docs/CHECK_INS.md)

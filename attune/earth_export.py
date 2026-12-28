@@ -9,8 +9,13 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 # Explicit field lists keep free text and local identifiers out of study files.
 QUERIES = {
+    "probes": """SELECT p.* FROM selected s JOIN earth_probes p USING(session_id)
+        ORDER BY s.started_ms,p.trigger_ms""",
+    "probe_answers": """SELECT p.session_id,a.probe_id,a.question,a.value,a.status,a.answered_ms
+        FROM selected s JOIN earth_probes p USING(session_id) JOIN earth_probe_answers a USING(probe_id)
+        ORDER BY s.started_ms,p.trigger_ms,a.question""",
     "sessions": """SELECT s.session_id,s.started_ms,s.ended_ms,s.target_ms,s.active_ms,s.paused_ms,s.status,
-        s.star,s.reminder_mode, length(s.task)>0 AS task_entered, s.vision_algorithm,s.eye_open,s.eye_closed,
+        s.star,s.reminder_mode,s.checkins_start,s.control_target_ms, length(s.task)>0 AS task_entered, s.vision_algorithm,s.eye_open,s.eye_closed,
         s.end_attention,s.end_fatigue,s.rated_ms,
         COUNT(e.at_ms) AS samples,COALESCE(SUM(e.valid),0) AS valid_samples,
         ROUND(AVG(CASE WHEN e.valid AND NOT e.paused THEN (e.ear_left+e.ear_right)/2 END),5) AS work_ear,
@@ -32,7 +37,17 @@ QUERIES = {
         ORDER BY w.session_id,w.request_ms,w.question""",
 }
 
-GUIDE = """Attune Earth • 研究数据说明 / Study data v3
+GUIDE = """Attune Earth • 研究数据说明 / Study data v4
+probes.csv 每个候选一行。按 study_code、session_id、probe_id 关联 probe_answers.csv。
+closure_rise 为两分钟持续闭眼比例升高，visibility_return 为不可见后恢复。blink_rise 只记 shadow。
+trigger_ms 是确认时刻，shown_ms 为可见确认，差值为投递延迟。未展示无答案行。closed_ms 为结束时刻。
+窗口证据 window_start_ms 到 window_end_ms，prior 和 recent 分别是前后两窗。闭眼率为百分数，眨眼率为次/分。
+loss_start_ms 是首次无效，return_ms 是最终连续恢复起点。上述时点均为会话相对毫秒，含暂停。
+context_code 为自报 computer 电脑工作、materials 查资料或副屏、waiting_ai 等 AI、phone 手机、away 短暂离开、other 其他。
+每个已展示事件两行答案。Q1 注意力 1 在任务上到 6 不在任务上，Q2 脑力疲劳 0–100。未作答留空。
+只保存主动提交的分值。展示与缺测不是走神标签。分析时区分 suppressed、not_shown、shadow 和实际展示。
+TEST-ONLY 是隔离开发库，必须排除。checkins_start 为开始时的问卷开关，Always passive 和静音优先。
+control_target_ms 是可选随机对照的有效工作时长目标。默认不开启。scheduled_control 与其他问卷共享限流。
 每次导出包含该档案所有已结束的非演示记录，包括中断记录。重复导出时按 study_code + session_id
 以最新包中的整轮数据替换旧记录，不能直接追加。不同设备或重建数据库会生成新编号。
 编号为随机代号，精确时间仍可能识别个人，请仅向约定的研究人员分享。
@@ -109,7 +124,7 @@ def refocus_rows(db):
         SELECT r.session_id,r.attempt_id,r.source,r.retry_of,r.mark_id,m.label AS mark,
                m.opened_ms AS mark_opened_ms,r.offered_ms,r.accepted_ms,r.step,
                r.started_ms,r.ended_ms,r.ended_ms-r.started_ms AS duration_ms,
-               r.outcome,r.action_ms,r.recovery,r.recovery_ms,r.baseline_pct,r.threshold_pct,r.prior_pct,r.recent_pct,s.active_ms+s.paused_ms AS session_ms
+               r.outcome,r.action_ms,r.recovery,r.recovery_ms,r.baseline_pct,r.threshold_pct,r.prior_pct,r.recent_pct,r.shown_ms,s.active_ms+s.paused_ms AS session_ms
         FROM selected s JOIN earth_refocus r USING(session_id)
         LEFT JOIN earth_events m ON m.id=r.mark_id AND m.session_id=s.session_id
         ORDER BY s.started_ms,r.rowid""")
@@ -179,6 +194,6 @@ def write_study_zip(path, participant, code, file):
                     counts[name] += 1
         archive.writestr("README.txt", GUIDE)
         archive.writestr("manifest.json", json.dumps({
-            "schema": "attune-earth-v3", "study_code": code,
+            "schema": "attune-earth-v4", "study_code": code,
             "exported_utc": datetime.now(timezone.utc).isoformat(), "rows": counts,
         }, indent=2))

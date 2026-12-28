@@ -1,11 +1,8 @@
 """Local, per-profile Refocus reminders. All durations are milliseconds."""
+
 from . import refocus
 
 BASE_MS = 600_000
-WINDOW = 60_000
-MIN_VALID = 48_000
-COOLDOWN = 300_000
-HOURLY_LIMIT = 3
 EXPIRY = 15_000
 
 
@@ -16,9 +13,7 @@ class Adaptive:
         self.reset()
 
     def reset(self):
-        self.start = None
-        self.previous = None
-        self.valid = self.closed = 0
+        self.earth.ema.reset()
 
     def load(self):
         e = self.earth
@@ -28,15 +23,24 @@ class Adaptive:
         self.profile = pid
         self.reset()
         self.base = self.shut = 0
-        row = e.sql.execute("SELECT automatic FROM earth_codes WHERE participant_id=?", (pid,)).fetchone()
+        row = e.sql.execute(
+            "SELECT automatic,checkins FROM earth_codes WHERE participant_id=?", (pid,)
+        ).fetchone()
         self.auto = not row or bool(row[0])
+        e.ema.enabled = bool(row and row[1]) or e.ema.dev
         # Rebuild from retained samples once per profile, including older sessions.
-        sessions = e.sql.execute("""SELECT session_id FROM earth_sessions WHERE participant_id=?
-            AND is_demo=? ORDER BY started_ms,rowid""", (pid, e.demo))
+        sessions = e.sql.execute(
+            """SELECT session_id FROM earth_sessions WHERE participant_id=?
+            AND is_demo=? ORDER BY started_ms,rowid""",
+            (pid, e.demo),
+        )
         for (sid,) in sessions:
-            rows = e.sql.execute("""SELECT interval_ms,closed FROM earth_eyes WHERE session_id=?
+            rows = e.sql.execute(
+                """SELECT interval_ms,closed FROM earth_eyes WHERE session_id=?
                 AND paused=0 AND valid=1 AND closed IS NOT NULL AND interval_ms>0
-                ORDER BY at_ms""", (sid,))
+                ORDER BY at_ms""",
+                (sid,),
+            )
             for dt, closed in rows:
                 self.learn(dt, closed)
                 if self.ready:
@@ -57,12 +61,20 @@ class Adaptive:
 
     def state(self):
         self.load()
-        return dict(automatic=self.auto, ready=self.ready, valid_ms=self.base, required_ms=BASE_MS,
-                    baseline_pct=round(100*self.shut/BASE_MS, 2) if self.ready else None,
-                    threshold_pct=round(self.threshold, 2) if self.ready else None)
+        return {
+            "checkins": self.earth.ema.enabled,
+            "muted": self.earth.ema.muted,
+            "automatic": self.auto,
+            "ready": self.ready,
+            "valid_ms": self.base,
+            "required_ms": BASE_MS,
+            "baseline_pct": round(100 * self.shut / BASE_MS, 2) if self.ready else None,
+            "threshold_pct": round(self.threshold, 2) if self.ready else None,
+        }
 
     def cancel(self, reason):
-        self.reset()
+        if reason != "timeout" and not (reason == "ai_wait" and self.earth.ema.enabled):
+            self.reset()
         s = self.earth.current
         p = s and s.get("refocus_prompt")
         if p and p.get("automatic") and p["phase"] == "offer":
@@ -76,66 +88,39 @@ class Adaptive:
         e.study_code()
         e.sql.execute("UPDATE earth_codes SET automatic=? WHERE participant_id=?", (enabled, self.profile))
         self.auto = enabled
+        self.earth.ema.cancel()
         self.cancel("disabled")
         if e.current:
             e.event("Auto enabled" if enabled else "Passive only")
 
-    def observe(self, at, interval, valid, closed, paused):
-        # Called once per stored frame, independent of how many windows are open.
+    def observe(self, at, interval, valid, closed, paused, blink=None, algorithm="unknown"):
         e = self.earth
         s = e.current
-        if not s or s["status"] != "running" or paused:
-            self.reset()
+        if not s or s["status"] != "running" or paused or e.demo:
             return
         valid = valid and closed is not None
-        if not self.ready:
-            if valid:
-                self.learn(interval, closed)
-                if self.ready and self.auto:
-                    e.event("Adaptive ready")
+        was_ready = self.ready
+        if not was_ready and valid:
+            self.learn(interval, closed)
+            if self.ready and self.auto:
+                e.event("Adaptive ready")
+        if not self.auto or e.ema.muted or s["target_ms"] - s["active_ms"] < 45000:
             return
-        if (not self.auto or s["refocus"] or s["refocus_prompt"] or s["wait_id"]
-                or s["target_ms"] - s["active_ms"] < 45000):
+        if not e.ema.enabled and e.ema.busy():
+            locked = e.ema.closure.locked
             self.reset()
+            e.ema.closure.locked = locked
             return
-        if self.start is not None and at - interval >= self.start + 2 * WINDOW:
-            self.reset()
-        if self.start is None:
-            self.start = at - interval
-        # Split a sample at the boundary instead of counting it twice.
-        while at >= self.start + WINDOW:
-            boundary = self.start + WINDOW
-            if valid:
-                dt = max(0, boundary - max(at - interval, self.start))
-                self.valid += dt
-                self.closed += dt * int(closed)
-            pct = self.closed * 100 / self.valid if self.valid >= MIN_VALID else 0
-            high = pct >= self.threshold
-            if valid and high and self.previous is not None:
-                self.offer(pct)
-                self.reset()
-                return
-            self.previous = pct if high else None
-            self.start = boundary
-            self.valid = self.closed = 0
-        if valid:
-            dt = min(interval, at - self.start)
-            self.valid += dt
-            self.closed += dt * int(closed)
+        e.ema.sample(at, min(interval, 500), valid, closed, blink, algorithm, was_ready)
 
-    def offer(self, pct):
+    def offer(self, prior, pct):
         e = self.earth
         s = e.current
-        now = s["started_ms"] + s["elapsed_ms"]
-        count, last = e.sql.execute("""SELECT COUNT(*),MAX(started_ms_abs) FROM (
-            SELECT s.started_ms+r.offered_ms AS started_ms_abs FROM earth_refocus r
-            JOIN earth_sessions s USING(session_id) WHERE s.participant_id=? AND s.is_demo=?
-            AND r.source='adaptive') WHERE started_ms_abs>?""",
-            (self.profile, e.demo, now - 3600000)).fetchone()
-        if count >= HOURLY_LIMIT or (last is not None and now - last < COOLDOWN):
-            return
         refocus.offer(e, None, "Adaptive", source="adaptive")
         p = s["refocus_prompt"]
         p.update(automatic=True, expires_ms=s["elapsed_ms"] + EXPIRY)
-        e.sql.execute("""UPDATE earth_refocus SET baseline_pct=?,threshold_pct=?,prior_pct=?,recent_pct=?
-                       WHERE attempt_id=?""", (100*self.shut/BASE_MS, self.threshold, self.previous, pct, p["id"]))
+        e.sql.execute(
+            """UPDATE earth_refocus SET baseline_pct=?,threshold_pct=?,prior_pct=?,recent_pct=?
+                       WHERE attempt_id=?""",
+            (100 * self.shut / BASE_MS, self.threshold, prior, pct, p["id"]),
+        )
