@@ -358,3 +358,90 @@ def test_permission_and_purge(tmp_path):
                 cam.idle.close()
 
     asyncio.run(run())
+
+
+def test_post_reply_timeout_and_export(e):
+    sid = e.current["session_id"]
+    wait, _ = e.begin_wait(sid)
+    e.offset += 20
+    e.tick()
+    e.record_reply(wait)
+    e.offset += 59000
+    cmd(e, "shown", wait_id=wait, question=1)
+    cmd(e, "answer", wait_id=wait, question=1, status="answered", value=4)
+    cmd(e, "shown", wait_id=wait, question=2)
+    e.offset += 1000
+    cmd(e, "answer", wait_id=wait, question=2, status="answered", value=0)
+    assert not e.current["wait_id"]
+    cmd(e, "stop")
+    rows = e.review(sid)["answers"]
+    assert [r["reply_ms"] for r in rows] == [20, 20]
+    assert [r["status"] for r in rows] == ["answered", "timed_out"]
+    assert e.last_ratings["latest"] == {"1": 4}
+    buf = io.BytesIO()
+    write_study_zip(e.db.db_path, e.participant(), e.study_code(), buf)
+    with ZipFile(buf) as z:
+        ratings = list(csv.DictReader(io.StringIO(z.read("ratings.csv").decode("utf-8-sig"))))
+        assert [r["answered_after_reply"] for r in ratings] == ["1", ""]
+
+
+def test_manual_without_camera_works_in_passive(e):
+    e.disconnect("Camera off")
+    cmd(e, "reminders", automatic=False)
+    for _ in range(4):
+        cmd(e, "probe_manual")
+        cmd(e, "probe_shown")
+        e.offset += 20000
+        cmd(e, "probe_submit", q2=0)
+    assert not e.ema.rate()
+    assert [r["source"] for r in probes(e)] == ["manual"] * 4
+    cmd(e, "stop")
+    assert e.last_ratings["count"] == 4 and e.last_ratings["latest"] == {"2": 0}
+
+
+def test_periodic_work_time_and_cooldown(e):
+    e.disconnect("Camera off")
+    cmd(e, "checkins", enabled=False)
+    assert not e.ema.interval_min
+    cmd(e, "schedule", minutes=5)
+    e.offset += 299000
+    cmd(e, "pause")
+    e.offset += 80000
+    cmd(e, "resume", pause_id=e.current["pause_id"])
+    assert not e.ema.pending
+    e.offset += 1000
+    e.tick()
+    assert probes(e)[0]["source"] == "periodic"
+    show(e)
+    cmd(e, "probe_submit", q1=2, q2=0)
+    e.offset += 300000
+    e.tick()
+    show(e)
+    cmd(e, "probe_mute")
+    e.offset += 300000
+    e.tick()
+    assert len(probes(e)) == 2 and not e.ema.pending
+    cmd(e, "probe_manual")
+    cmd(e, "probe_shown")
+    cmd(e, "probe_submit", q1=3)
+    cmd(e, "stop")
+    assert e.last_ratings["count"] == 2
+    assert e.last_ratings["latest"] == {"1": 3, "2": 0}
+
+
+def test_periodic_rate_limits_and_passive(e):
+    with pytest.raises(ValueError):
+        cmd(e, "schedule", minutes=1)
+    cmd(e, "schedule", minutes=10)
+    e.offset += 599000
+    wait, _ = e.begin_wait(e.current["session_id"])
+    cmd(e, "shown", wait_id=wait, question=1)
+    e.record_reply(wait)
+    cmd(e, "dismiss", wait_id=wait)
+    e.offset += 1000
+    e.tick()
+    assert probes(e)[0]["suppression_reason"] == "ai_cooldown"
+    cmd(e, "reminders", automatic=False)
+    e.offset += 600000
+    e.tick()
+    assert not e.ema.pending and len(probes(e)) == 1

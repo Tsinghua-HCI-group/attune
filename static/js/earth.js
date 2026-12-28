@@ -145,6 +145,7 @@ function paint() {
   if (!data) return;
   const s = data.session;
   const elapsed = currentTime();
+  ai.paint(elapsed);
   if (s) {
     const { progress, angle, remaining } = orbitState(s, elapsed);
     const orbit = root.querySelector(".orbit");
@@ -262,6 +263,7 @@ function update(next) {
     prev?.refocus_prompt?.id !== s?.refocus_prompt?.id ||
     prev?.refocus_prompt?.phase !== s?.refocus_prompt?.phase ||
     data.pending_probe?.mine !== next.pending_probe?.mine ||
+    data.reminders.interval_min !== next.reminders.interval_min ||
     data.reminders.checkins !== next.reminders.checkins ||
     data.reminders.muted !== next.reminders.muted ||
     data.reminders.ready !== next.reminders.ready ||
@@ -388,6 +390,14 @@ async function act(btn) {
     if (action === "collapse") {compact=true;render();return;}
   }
   switch (action) {
+    case "rateNow":
+      if (!document.getElementById("assistant").hidden) {
+        notify("Close Ask AI first to start a separate rating.");
+        break;
+      }
+      panel = "";
+      await command("probe_manual");
+      break;
     case "simulate":
       if (!s) notify("Start a timer first.");
       else await command("probe_simulate");
@@ -465,14 +475,22 @@ async function act(btn) {
         <p>${r.ready ? "Baseline " + r.baseline_pct + "% · Reminder threshold " + r.threshold_pct + "%"
           : "Passive · " + time(Math.floor(r.valid_ms / 1000)*1000) + " of " + minutes + " min of valid eye data"}</p>
         <progress max="${r.required_ms}" value="${r.valid_ms}"></progress>
-        <p>Auto learns your baseline across sessions. With check-ins off, higher eye closure can suggest Refocus. Always passive disables both.</p>
-        ${button("toggleCheckins","Automatic check-ins · " + (r.checkins ? "On" : "Off"), "setting", `aria-pressed="${r.checkins}"`)}
-        <p>When enabled, two optional questions may appear after eye tracking resumes, even while learning your baseline. Timer only stays passive.</p>
-        <p>Max 3 per hour, 5 minutes apart. Check-ins close after 15 seconds untouched, or 60 seconds after opening if used.</p>
+        <p>Auto learns your eye baseline. Always passive stops all automatic prompts.</p>
+        ${button("toggleCheckins","Eye-triggered check-ins · " + (r.checkins ? "On" : "Off"), "setting", `aria-pressed="${r.checkins}"`)}
+        <p>Eye tracking can prompt a survey on return, even during baseline learning. When off, higher eye closure can suggest Refocus.</p>
+        <b>Timed ratings</b>
+        <div class="rating-interval">${[0,5,10,15].map(n => button("schedule", n ? n + " min" : "Off", "setting",
+          `data-min="${n}" aria-pressed="${n === r.interval_min}"`)).join("")}</div>
+        <small>Working time only · Also available without a camera. Select Auto to enable.</small>
+        <p>Up to 3 automatic prompts per hour, at least 5 minutes apart.</p>
         ${button("setAuto", r.automatic ? "✓ Auto" : "Auto", r.automatic ? "primary" : "")}
         ${button("setPassive", !r.automatic ? "✓ Always passive" : "Always passive", !r.automatic ? "primary" : "")}`);
       break;
     }
+    case "schedule":
+      await command("schedule", {minutes:Number(btn.dataset.min)});
+      await act({dataset:{action:"reminders"}});
+      break;
     case "toggleCheckins":
       await command("checkins",{enabled:!data.reminders.checkins});
       await act({dataset:{action:"reminders"}});

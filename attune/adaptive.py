@@ -24,9 +24,10 @@ class Adaptive:
         self.reset()
         self.base = self.shut = 0
         row = e.sql.execute(
-            "SELECT automatic,checkins FROM earth_codes WHERE participant_id=?", (pid,)
+            "SELECT automatic,checkins,interval_min FROM earth_codes WHERE participant_id=?", (pid,)
         ).fetchone()
         self.auto = not row or bool(row[0])
+        e.ema.interval_min = row[2] if row else 0
         e.ema.enabled = bool(row and row[1]) or e.ema.dev
         # Rebuild from retained samples once per profile, including older sessions.
         sessions = e.sql.execute(
@@ -62,6 +63,7 @@ class Adaptive:
     def state(self):
         self.load()
         return {
+            "interval_min": self.earth.ema.interval_min,
             "checkins": self.earth.ema.enabled,
             "muted": self.earth.ema.muted,
             "automatic": self.auto,

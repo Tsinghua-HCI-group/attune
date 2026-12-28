@@ -110,7 +110,7 @@ export function home(state, plan) {
       <div class="mode">${button("mode", ICONS.camera + (plan.camera ? "Camera on" : "Timer only"), "link", `aria-pressed="${plan.camera}"`)}
         ${reminderButton(state, plan.camera)}${button("details", "Details", "link")}</div>
       ${button("start", ICONS.play + "Start focus", "primary")}
-      ${button("reminders","Automatic check-ins · " + (state.reminders.checkins && state.reminders.automatic ? "On" : "Off"),"link probe-link")}
+      ${button("reminders","Automatic check-ins · " + ((state.reminders.checkins || state.reminders.interval_min) && state.reminders.automatic ? "On" : "Off"),"link probe-link")}
     </section>
     <section class="summary">
       <div class="card today"><div><small>Today</small><strong>${duration(today.active)}</strong></div>
@@ -131,8 +131,8 @@ export function home(state, plan) {
 
 function reminderButton(state, camera) {
   const r = state.reminders;
-  const active = r.automatic && !r.muted && (r.ready || r.checkins) && camera;
-  return button("reminders", r.muted && state.session ? "Muted" : active && r.checkins ? "Check-ins" : active ? "Adaptive" : "Passive",
+  const active = r.automatic && !(r.muted && state.session) && (r.interval_min || ((r.ready || r.checkins) && camera));
+  return button("reminders", r.muted && state.session ? "Muted" : active && (r.checkins || r.interval_min) ? "Check-ins" : active ? "Adaptive" : "Passive",
     "link reminder" + (active ? " enabled" : ""), 'title="Refocus reminder settings"');
 }
 
@@ -171,14 +171,15 @@ export function widget(state, compact, panel) {
       <div class="side">${button("collapse", ICONS.chevronDown, "round", 'aria-label="Collapse"')}
         ${paused ? status(state.camera) : ""}${tools}${button("stop", ICONS.stop + "Stop")}</div>
     </section>
-    ${state.pending_probe?.mine ? probeCard() : support(s, panel)}
+    ${state.pending_probe?.mine ? probeCard(state.pending_probe.manual) : support(s, panel)}
     <div class="utilities">
+      ${paused || state.pending_probe || s.refocus || s.refocus_prompt || panel ? "" : button("rateNow","Rate now","link rate-now")}
       ${!window.attuneDesktop?.widget && window === window.top && !window.opener ? button("pop", "↗ Float", "link") : ""}${reminderButton(state,state.camera)}${button("note", "Next step", "link")}
       ${paused ? "" : button("assistant", ICONS.chat + "Ask AI", "link")}${button("History", "History", "link")}
     </div></div>`;
 }
 
-function probeCard() {
+function probeCard(manual) {
   return `<section class="glass probe" aria-label="Quick check-in">
     <div class="pair"><b>Quick check-in</b><small>Timer running</small></div>
     <p>Think about the past few moments.</p>
@@ -196,7 +197,7 @@ function probeCard() {
       <option value="waiting_ai">Waiting for an AI reply</option><option value="phone">Using my phone</option>
       <option value="away">Briefly away</option><option value="other">Other</option>
     </select>
-    <div class="pair">${button("probeMute","Mute this session","link")}${button("probeSkip","Skip")}${button("probeSubmit","Submit","primary","disabled")}</div>
+    <div class="pair">${manual ? "<small>Optional rating</small>" : button("probeMute","Mute this session","link")}${button("probeSkip",manual ? "Cancel" : "Skip")}${button("probeSubmit","Submit","primary","disabled")}</div>
   </section>`;
 }
 
@@ -279,6 +280,7 @@ export function universe(state) {
 }
 
 export function completion(state, s) {
+  const summary = state.last_ratings?.session_id === s.session_id ? state.last_ratings : null;
   const today = days(state)[6];
   return shell(
     "Focus",
@@ -318,6 +320,10 @@ export function completion(state, s) {
     <section class="finish">
       <div class="card"><h3>Today’s goal</h3>
         <div class="pair"><strong>${today.count} of ${state.goal} sessions</strong><b>${duration(today.active)}</b></div>
+        ${summary ? `<div class="rating-summary">${summary.count ?
+          `<b>${summary.count} in-session check-in${summary.count === 1 ? "" : "s"}</b>
+          <small>Last attention ${summary.latest["1"] ?? "—"}/6 · Last fatigue ${summary.latest["2"] ?? "—"}/100</small>`
+          : "<small>No in-session ratings</small>"}</div>` : ""}
         ${s.rated_ms ? "<small>Session ratings saved</small>" : button("endRating", "Rate focus & fatigue (optional)", "link")}
         <div class="goals">${today.sessions
           .filter((item) => item.star)
@@ -373,10 +379,11 @@ function chart(data, question, minimum, maximum, color) {
         ? `<line x1="${previous.x}" y1="${previous.y}" x2="${x}" y2="${y}" stroke="${color}" stroke-width="2" stroke-dasharray="5 4"/>`
         : "";
       previous = { x, y, time:a.at_ms };
-      const source = {ai:"Ask AI",end:"Session end",closure_rise:"Check-in · closure rise",
+      const source = {manual:"Self-initiated rating",periodic:"Timed check-in",ai:"Ask AI",end:"Session end",closure_rise:"Check-in · closure rise",
         visibility_return:"Check-in · visibility return",scheduled_control:"Control"}[a.source] || "Check-in";
       const label = precise(a.at_ms) + " · " + a.value + " · " + source;
       const shape = finish ? '<path d="M0 -7 L7 0 L0 7 L-7 0Z" fill="#ad5700"/>'
+        : a.source === "manual" ? '<path d="M0 -7 L7 6 H-7Z" fill="#7344a1"/>'
         : a.source === "ai" ? '<circle r="6" fill="#0067c8"/>' : '<rect x="-6" y="-6" width="12" height="12" rx="2" fill="#008479"/>';
       return `${line}<g transform="translate(${x} ${y})" tabindex="0" aria-label="${label}"><title>${label}</title>
         ${shape}<text y="-10" fill="${color}" font-weight="bold">${a.value}</text></g>`;
@@ -405,10 +412,10 @@ export function review(data) {
     <div class="columns"><div class="card"><h2>Attention</h2><small>1 on task　·　6 off task</small>
       ${chart(data, 1, 1, 6, "#0067c8")}</div><div class="card"><h2>Mental fatigue</h2><small>0–100</small>
       ${chart(data, 2, 0, 100, "#008495")}</div></div>
-    <p class="rating-legend">● Ask AI　<span>■ Check-in</span>　<b>◆ Session end</b><br>
+    <p class="rating-legend">● Ask AI　<span>■ Check-in</span>　<span style="color:#7344a1">▲ Rate now</span>　<b>◆ Session end</b><br>
       <small>Points are actual responses. Dashed lines are visual guides only.</small></p>
-    ${data.probes?.length ? `<div class="card events"><h2>Automatic check-ins</h2>
-      ${data.probes.map(p=>`<p>${precise(p.shown_ms ?? p.trigger_ms)} · ${esc(p.source)} · ${esc(p.status)}
+    ${data.probes?.length ? `<div class="card events"><h2>Check-ins</h2>
+      ${data.probes.map(p=>`<p>${precise(p.shown_ms ?? p.trigger_ms)} · ${esc(({manual:"Rate now",periodic:"Timed check-in"})[p.source] || p.source)} · ${esc(p.status)}
       ${p.suppression_reason ? " · " + esc(p.suppression_reason) : ""}${p.context_code ? " · " + esc(p.context_code) : ""}</p>`).join("")}</div>` : ""}
     ${data.refocus?.length ? `<div class="card events"><h2>Refocus</h2>
       ${data.refocus.map((r) => `<p>${precise(r.started_ms ?? r.offered_ms)} · ${r.source === "adaptive" ? "Adaptive · " : ""}${esc(r.step || "Suggestion")}

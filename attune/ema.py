@@ -119,12 +119,14 @@ class EMA:
     def __init__(self, earth):
         self.e = earth
         self.enabled = self.dev = False
+        self.interval_min = 0
         self.clients = {}
         self.pending = None
         self.new_session()
 
     def new_session(self):
         self.clients.clear()
+        self.next_due = None
         self.control_target = None
         self.work_valid = 0
         self.muted = False
@@ -161,13 +163,31 @@ class EMA:
             if e.current:
                 e.event("Check-ins on" if enabled else "Check-ins off")
 
+    def schedule(self, minutes):
+        if type(minutes) is not int or minutes not in (0, 5, 10, 15):
+            raise ValueError("Select a supported interval.")
+        e = self.e
+        e.adaptive.load()
+        e.study_code()
+        self.interval_min = minutes
+        e.sql.execute(
+            "UPDATE earth_codes SET interval_min=? WHERE participant_id=?", (minutes, e.participant())
+        )
+        if e.current:
+            self.next_due = e.current["active_ms"] + minutes * WINDOW if minutes else None
+            e.event(f"Timed check-ins {minutes} min" if minutes else "Timed check-ins off")
+            if self.pending and self.pending["source"] == "periodic":
+                self.close("cancelled")
+
     def start(self, camera):
         e = self.e
         if CONTROL_SAMPLING and camera and self.enabled and e.adaptive.auto and not e.demo:
             self.control_target = random.randint(6, 10) * WINDOW
+        self.next_due = self.interval_min * WINDOW or None
+        e.current["interval_min"] = self.interval_min
         e.current.update(checkins_start=int(self.enabled), control_target_ms=self.control_target)
         e.sql.execute(
-            """UPDATE earth_sessions SET checkins_start=:checkins_start,
+            """UPDATE earth_sessions SET interval_min=:interval_min,checkins_start=:checkins_start,
                        control_target_ms=:control_target_ms WHERE session_id=:session_id""",
             e.current,
         )
@@ -209,7 +229,7 @@ class EMA:
             """WITH sessions AS (
             SELECT session_id,started_ms FROM earth_sessions WHERE participant_id=? AND is_demo=?)
             SELECT COUNT(*), MAX(t) FROM (
-              SELECT started_ms+shown_ms t FROM sessions JOIN earth_probes USING(session_id)
+              SELECT started_ms+shown_ms t FROM sessions JOIN earth_probes USING(session_id) WHERE source != 'manual'
               UNION ALL SELECT sessions.started_ms+shown_ms FROM sessions JOIN earth_refocus USING(session_id)
                 WHERE source='adaptive') WHERE t>?""",
             (e.participant(), e.demo, now - 3600000),
@@ -232,17 +252,23 @@ class EMA:
             return "busy"
         return self.rate()
 
-    def eligible(self):
+    def eligible(self, source):
         e, s = self.e, self.e.current
+        if source == "manual":
+            return s and s["status"] == "running"
         return (
             s
             and s["status"] == "running"
-            and self.enabled
+            and (self.interval_min if source == "periodic" else self.enabled)
             and e.adaptive.auto
             and not self.muted
             and not e.demo
             and s["target_ms"] - s["active_ms"] >= 45000
-            and (self.dev or (e.camera and e.camera.live and e.camera.participant == s["participant_id"]))
+            and (
+                source == "periodic"
+                or self.dev
+                or (e.camera and e.camera.live and e.camera.participant == s["participant_id"])
+            )
         )
 
     def authorized(self):
@@ -253,12 +279,13 @@ class EMA:
 
     def candidate(self, source, at, **evidence):
         e, s = self.e, self.e.current
-        if not self.eligible():
+        if not self.eligible(source):
             return
-        if not self.dev and not self.authorized():
+        needs_camera = source not in ("manual", "periodic") and not self.dev
+        if needs_camera and not self.authorized():
             return
         shadow = source == "blink_rise"
-        reason = None if shadow else ("busy" if self.pending else self.block())
+        reason = None if shadow or source == "manual" else ("busy" if self.pending else self.block())
         status = "shadow" if shadow else "suppressed" if reason else "pending"
         key = uuid4().hex
         row = dict(
@@ -280,6 +307,8 @@ class EMA:
         if status == "pending":
             self.pending = {
                 "probe_id": key,
+                "source": source,
+                "needs_camera": needs_camera,
                 "trigger_ms": at,
                 "owner": None,
                 "shown_ms": None,
@@ -322,7 +351,9 @@ class EMA:
         if self.last is not None and at <= self.last:
             return
         if self.last is not None and (at - self.last > 1000 or self.algorithm != algorithm):
-            self.cancel()
+            if self.pending and self.pending["needs_camera"]:
+                self.close("cancelled")
+            self.reset()
             dt = 0
         if self.algorithm is None:
             self.algorithm = algorithm
@@ -377,17 +408,23 @@ class EMA:
         self.reset()
 
     def tick(self):
+        s = self.e.current
+        if self.next_due and s["status"] == "running" and s["active_ms"] >= self.next_due:
+            self.next_due = s["active_ms"] + self.interval_min * WINDOW
+            if not self.pending and self.visibility.loss is None:
+                self.candidate("periodic", self.now)
         if self.last is not None and self.now - self.last > 1000:
-            self.cancel()
+            if self.pending and self.pending["needs_camera"]:
+                self.close("cancelled")
             self.e.adaptive.cancel("disconnected")
         p = self.pending
         if not p:
             return
-        if not self.dev and (not self.e.camera or not self.e.camera.live or not self.authorized()):
+        if p["needs_camera"] and (not self.e.camera or not self.e.camera.live or not self.authorized()):
             self.cancel()
         elif self.now >= p["deadline"]:
             self.close("timed_out" if p["shown_ms"] is not None else "not_shown")
-        elif p["shown_ms"] is None and not self.eligible():
+        elif p["shown_ms"] is None and not self.eligible(p["source"]):
             self.close("cancelled")
         elif p["shown_ms"] is None and p["owner"] and self.now - p["claimed"] > 2000:
             p["owner"] = None
@@ -410,9 +447,9 @@ class EMA:
                     WHERE probe_id=? AND question=?""",
                     (value, label, self.now if value is not None else None, key, q),
                 )
-            if status in ("skipped", "timed_out"):
+            if p["source"] != "manual" and status in ("skipped", "timed_out"):
                 self.skips += 1
-            elif status == "submitted":
+            elif p["source"] != "manual" and status == "submitted":
                 self.skips = 0
         self.pending = None
 
@@ -428,13 +465,20 @@ class EMA:
         ):
             return
         action = data["action"]
+        if action == "probe_manual":
+            if self.pending or s["refocus"] or s["refocus_prompt"] or s["wait_id"]:
+                raise ValueError("Finish the current check-in or close the open panel first.")
+            self.candidate("manual", self.now)
+            if self.pending:
+                self.pending.update(owner=client, claimed=self.now)
+            return
         if action == "probe_simulate" and self.dev:
             self.candidate("visibility_return", self.now, rule_version="TEST-ONLY")
             return
         p = self.pending
         if not p or p["probe_id"] != data.get("probe_id"):
             return
-        if not self.dev and not self.authorized():
+        if p["needs_camera"] and not self.authorized():
             self.cancel()
             return
         if action == "probe_interrupt":
@@ -442,11 +486,11 @@ class EMA:
                 self.close("interrupted" if p["shown_ms"] is not None else "suppressed", "busy")
             return
         if action == "probe_claim" and not p["owner"] and data.get("visible") is True:
-            if not self.valid and not self.dev:
+            if p["needs_camera"] and not self.valid:
                 return
             if not data.get("widget") and any(w and self.now - t < 1200 for t, _, w in self.clients.values()):
                 return
-            if reason := self.block():
+            if p["source"] != "manual" and (reason := self.block()):
                 self.close("suppressed", reason)
                 return
             p.update(owner=client, claimed=self.now)
@@ -456,13 +500,15 @@ class EMA:
         if p["shown_ms"] is None:
             if action != "probe_shown" or data.get("visible") is not True:
                 return
-            if not self.valid and not self.dev:
+            if p["needs_camera"] and not self.valid:
                 p["owner"] = None
                 return
-            if reason := self.block():
+            if p["source"] != "manual" and (reason := self.block()):
                 self.close("suppressed", reason)
                 return
-            p.update(shown_ms=self.now, deadline=self.now + 15000)
+            p.update(shown_ms=self.now, deadline=self.now + (60000 if p["source"] == "manual" else 15000))
+            if p["source"] == "periodic":
+                self.next_due = s["active_ms"] + self.interval_min * WINDOW
             self.e.sql.execute(
                 "UPDATE earth_probes SET shown_ms=?,status='shown' WHERE probe_id=?", (self.now, key)
             )
@@ -495,6 +541,7 @@ class EMA:
             return None
         return {
             "probe_id": p["probe_id"],
+            "manual": p["source"] == "manual",
             "mine": bool(client and client == p["owner"]),
             "available": not p["owner"],
             "shown": p["shown_ms"] is not None,

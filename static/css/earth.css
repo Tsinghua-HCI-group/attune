@@ -1546,3 +1546,21 @@ dialog progress { width:100%; accent-color:#0674dc; }
   .probe button { padding-inline:6px; }
 }
 .plan .probe-link { font-size:13px; padding:0; margin:0 auto; }
+
+.rating-interval { display:flex; gap:6px; }
+.rating-interval button.setting { padding-inline:4px; font-size:14px; }
+.utilities .rate-now { color:#005ec2; font-weight:700; }
+.utilities .link { padding-inline:7px; }
+#assistant output:empty { display:none; }
+#assistant:has(.ai-phase) output { max-height:clamp(78px, 16vh, 155px); }
+#assistant .ai-phase { color:#075da5; }
+#assistant form input { flex:1; min-width:0; }
+#assistant form button { flex:none; white-space:nowrap; }
+#assistant:has(.ai-phase) { padding:14px 18px; }
+#assistant:has(.ai-phase) h3 { margin:7px 0; }
+#assistant:has(.ai-phase) :is(form,section,output) { margin-top:7px; }
+body:has(#assistant:not([hidden])) { padding-top:8px; gap:6px; }
+body:has(#assistant:not([hidden])) .utilities { margin-top:3px; }
+body:has(#assistant:not([hidden])) .rate-now { display:none; }
+.rating-summary { display:grid; padding:11px 14px; gap:5px; background:#e2eef8; border-radius:14px; }
+.finish .card:has(.rating-summary) { gap:11px; }

@@ -12,6 +12,21 @@ export function assistant(command, state) {
   let request = null;
   let wait = null;
   let current = 0;
+  let replied = false;
+  let expires = 0;
+  function paint(elapsed) {
+    if (!wait || !replied || panel.hidden) return;
+    const session = state().session;
+    const deadline = session?.wait_id === wait ? session.reply_deadline_ms : null;
+    const left = deadline != null ? deadline - elapsed : expires - performance.now();
+    if (left <= 0) {
+      panel.querySelector("section").replaceChildren();
+      wait = null;
+      return;
+    }
+    const label = panel.querySelector(".ai-phase");
+    if (label) label.textContent = "Reply ready · " + Math.ceil(left / 1000) + "s to rate";
+  }
 
   function cancel() {
     request?.abort();
@@ -28,7 +43,7 @@ export function assistant(command, state) {
     panel.innerHTML = `<div class="pair"><h3>${state().demo ? "Example assistant" : "Local assistant · Ollama"}</h3>
        ${button("closeAI", ICONS.close, "round", 'aria-label="Cancel and close"')}</div>
        <form><input placeholder="Ask a question" aria-label="Message" required maxlength="4096"><button class="primary">Send</button></form>
-       <section></section><output></output>`;
+       <output></output><section></section>`;
     const form = panel.querySelector("form");
     const area = panel.querySelector("section");
     const output = panel.querySelector("output");
@@ -37,7 +52,8 @@ export function assistant(command, state) {
     async function show(number, count, id) {
       current = number;
       if (number > count) {
-        area.textContent = "Waiting for AI…";
+        area.textContent = replied ? "" : "Waiting for AI…";
+        wait = null;
         return;
       }
       const rating =
@@ -47,7 +63,7 @@ export function assistant(command, state) {
           <button type="button" class="primary submit" disabled>Submit</button>`
           : `<div class="score pair">${Array.from({ length: number === 1 ? 6 : 7 }, (_, i) => button("value", i + 1)).join("")}</div>
          <div class="pair"><small>${number === 1 ? "On task" : "Very easy"}</small><small>${number === 1 ? "Off task" : "Very difficult"}</small></div>`;
-      area.innerHTML = `<b class="right">Waiting for AI　/　${number} of ${count}</b>
+      area.innerHTML = `<div class="pair"><b class="right ai-phase">${replied ? "Reply ready" : "Waiting for AI"}</b><small>${number} of ${count}</small></div>
         <h3>${questions[number - 1]}</h3>${rating}
         <div class="pair">${button("skipped", "Skip", "link")}${button("unsure", "Unsure", "link")}${button("dismiss", "Close", "link")}</div>`;
       const fields = { wait_id: id, question: number };
@@ -59,7 +75,8 @@ export function assistant(command, state) {
         await shown;
         if (wait !== id) return;
         if (status === "dismiss") {
-          area.textContent = "Waiting for AI…";
+          area.textContent = replied ? "" : "Waiting for AI…";
+          wait = null;
           await command("dismiss", fields);
           return;
         }
@@ -89,10 +106,15 @@ export function assistant(command, state) {
       if (!input.value.trim() || request) return;
       const controller = new AbortController();
       request = controller;
+      const previous = wait;
+      wait = null;
+      replied = false;
       form.querySelector("button").disabled = true;
       area.textContent = "Connecting…";
       output.textContent = "";
       try {
+        if (previous) await command("cancel_wait", {wait_id: previous});
+        if (request !== controller) return;
         const result = await fetch("/api/earth/assistant", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -113,10 +135,13 @@ export function assistant(command, state) {
             const packet = JSON.parse(line);
             if (packet.wait_id) {
               wait = packet.wait_id;
-              if (lines.length === 1) show(1, packet.count, wait);
+              show(1, packet.count, wait);
             } else {
-              wait = null;
-              area.replaceChildren();
+              if (packet.text && !replied) {
+                replied = true;
+                expires = performance.now() + 60000;
+              }
+              if (!wait || !replied) area.replaceChildren();
               output.textContent += packet.error || packet.text;
             }
           }
@@ -125,13 +150,15 @@ export function assistant(command, state) {
         if (request === controller) output.textContent = "Could not connect to the local assistant.";
       } finally {
         if (request === controller) {
-          area.replaceChildren();
-          wait = null;
+          if (!replied) {
+            area.replaceChildren();
+            wait = null;
+          }
           request = null;
           form.querySelector("button").disabled = false;
         }
       }
     };
   }
-  return { open, cancel };
+  return { open, cancel, paint };
 }

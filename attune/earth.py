@@ -63,6 +63,7 @@ class Earth:
         self.sql.executescript(refocus.SCHEMA)
         self._codes = {}
         self.sql.executescript(ema.SCHEMA)
+        self.last_ratings = None
         self.ema = ema.EMA(self)
         self.adaptive = Adaptive(self)
         with self.sql:
@@ -77,6 +78,8 @@ class Earth:
                                    "vision_algorithm": "TEXT", "end_attention": "INTEGER",
                                    "end_fatigue": "INTEGER", "rated_ms": "INTEGER"},
             }
+            additions["earth_codes"]["interval_min"] = "INTEGER DEFAULT 0"
+            additions["earth_sessions"]["interval_min"] = "INTEGER"
             additions["earth_refocus"]["shown_ms"] = "INTEGER"
             additions["earth_sessions"].update(checkins_start="INTEGER",control_target_ms="INTEGER")
             for table, fields in additions.items():
@@ -147,6 +150,8 @@ class Earth:
             s["active_ms"] = min(s["target_ms"], elapsed - s["paused_ms"])
         s["elapsed_ms"] = s["active_ms"] + s["paused_ms"]
         with self.sql:
+            if s.get("reply_deadline_ms") is not None and s["elapsed_ms"] >= s["reply_deadline_ms"]:
+                self.end_wait("timed_out")
             self.ema.tick()
             prompt = s.get("refocus_prompt")
             if (prompt and prompt.get("automatic") and prompt["phase"] == "offer"
@@ -167,6 +172,14 @@ class Earth:
         s["star"] = int(status == "complete")
         self.event(status)
         self.save()
+        sid = s["session_id"]
+        values = self.rows("""SELECT question,value,request_ms AS at_ms,wait_id AS id FROM earth_wait
+            WHERE session_id=? AND question<=2 AND value IS NOT NULL
+            UNION ALL SELECT a.question,a.value,p.shown_ms,p.probe_id FROM earth_probes p
+            JOIN earth_probe_answers a USING(probe_id) WHERE p.session_id=? AND a.value IS NOT NULL
+            ORDER BY at_ms""", (sid,sid))
+        self.last_ratings = {"session_id": sid, "count": len({r["id"] for r in values}),
+                             "latest": {str(r["question"]):r["value"] for r in values}}
         self.current = None
         self.release_camera()
 
@@ -231,6 +244,8 @@ class Earth:
             s = self.current
             if action == "start":
                 self.start(data)
+            elif action == "schedule" and data.get("session_id") == (s and s["session_id"]):
+                self.ema.schedule(data["minutes"])
             elif action == "checkins" and data.get("session_id") == (s and s["session_id"]):
                 self.ema.configure(data["enabled"])
             elif action.startswith("probe_"):
@@ -346,16 +361,33 @@ class Earth:
         s["wait_id"] = wait
         return wait, count
 
+    def record_reply(self, wait):
+        # First token and final answer are independent timestamps.
+        s = self.current
+        if not s or s["wait_id"] != wait or s.get("reply_deadline_ms") is not None:
+            return
+        self.sql.execute("UPDATE earth_wait SET reply_ms=? WHERE wait_id=?", (s["elapsed_ms"], wait))
+        s["reply_deadline_ms"] = s["elapsed_ms"] + 60_000
+        self.finish_questions()
+
+    def finish_questions(self):
+        s = self.current
+        if s.get("reply_deadline_ms") is not None and not self.sql.execute(
+            "SELECT 1 FROM earth_wait WHERE wait_id=? AND status='pending'", (s["wait_id"],)
+        ).fetchone():
+            self.end_wait("completed")
+
     def end_wait(self, reason, wait=None):
         s = self.current
         if not s or not s["wait_id"] or (wait and wait != s["wait_id"]):
             return
         self.sql.execute(
             """UPDATE earth_wait SET status=CASE WHEN status='pending' THEN ? ELSE status END,
-            reply_ms=? WHERE wait_id=?""",
+            reply_ms=COALESCE(reply_ms,?) WHERE wait_id=?""",
             (reason, s["elapsed_ms"] if reason == "reply_ready" else None, s["wait_id"]),
         )
         s["wait_id"] = None
+        s["reply_deadline_ms"] = None
 
     def question(self, data):
         s = self.current
@@ -366,6 +398,7 @@ class Earth:
             self.sql.execute(
                 "UPDATE earth_wait SET status='dismissed' WHERE wait_id=? AND status='pending'", (wait,)
             )
+            self.finish_questions()
             return
         row = self.sql.execute(
             """SELECT * FROM earth_wait WHERE wait_id=? AND status='pending'
@@ -396,6 +429,8 @@ class Earth:
             (value, status, s["elapsed_ms"], wait, q),
         )
 
+        self.finish_questions()
+
     def state(self, client=None):
         self.tick()
         pid = self.participant()
@@ -407,6 +442,7 @@ class Earth:
         return {
             "session": self.current,
             "pending_probe": self.ema.state(client),
+            "last_ratings": self.last_ratings,
             "ema_test": self.ema.dev,
             "reminders": self.adaptive.state(),
             "history": history,

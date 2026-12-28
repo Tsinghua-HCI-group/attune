@@ -361,7 +361,7 @@ def install(app, earth):
                     if not earth.current or earth.current["wait_id"] != wait:
                         break
                     with earth.sql:
-                        earth.end_wait("reply_ready", wait)
+                        earth.record_reply(wait)
                     answered = True
                 await send(text=token)
             if not answered:

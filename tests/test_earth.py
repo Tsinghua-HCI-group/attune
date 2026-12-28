@@ -88,7 +88,7 @@ def test_drift_stop_and_interruption(tmp_path):
     db.close()
 
 
-def test_first_token_closes_only_current_questions(tmp_path, monkeypatch):
+def test_first_token_preserves_current_questions(tmp_path, monkeypatch):
     async def exercise():
         ready = asyncio.Event()
 
@@ -115,9 +115,14 @@ def test_first_token_closes_only_current_questions(tmp_path, monkeypatch):
                     )
                 ready.set()
                 assert json.loads(await stream.content.readline())["text"] == "First token"
+                if len(values) == 1:
+                    assert (await (await client.get(path)).json())["session"]["wait_id"] == wait
+                    fields = {"session_id": sid, "wait_id": wait, "question": 2}
+                    await client.post(path,json=dict(action="shown", **fields))
+                    await client.post(path,json=dict(action="answer", status="answered", value=25, **fields))
             result = await (await client.get(path + "/review/" + sid + "?export=1")).json()
-            assert [row["value"] for row in result["answers"]] == [5, None, 2, 0]
-            assert result["answers"][1]["status"] == "reply_ready"
+            assert [row["value"] for row in result["answers"]] == [5, 25, 2, 0]
+            assert result["answers"][1]["status"] == "answered"
             assert result["answers"][1]["reply_ms"] is not None
             assert "private" not in str(result) and "First token" not in str(result)
 

@@ -83,9 +83,15 @@ module.exports = async function verify({ main, getWidget, run, click, wait, slee
   await wait(ready,'continue after failed calibration');
   await click(main, 'cancelCamera');
   await wait(released, 'preview released');
+  await wait(async () => !(await state()).camera, 'server preview released');
   assert.equal((await state()).history.length, initial+1);
   await preview();
-  await wait(ready, 'second preview');
+  try {
+    await wait(ready, 'second preview');
+  } catch (error) {
+    console.log(await run('[probe.calls, document.body.innerText, probe.stream.getVideoTracks()[0].readyState]'));
+    throw error;
+  }
   const requests = await run('probe.calls');
   await run('document.querySelector("[data-action=continue]").click();document.querySelector("[data-action=continue]")?.click()');
   await wait(() => getWidget()?.isVisible(), 'camera float');

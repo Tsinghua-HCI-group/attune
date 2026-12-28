@@ -49,6 +49,11 @@ module.exports = async (main, getWidget, backend, origin) => {
     require('node:fs').writeFileSync(require('node:path').join(app.getPath('userData'), name + '.png'), image.toPNG());
   };
   await snapshot('float');
+  await click(win,'rateNow');
+  await wait(() => win.webContents.executeJavaScript('!!document.querySelector(".probe:not([inert])")'), 'manual rating');
+  await click(win, 'probeScore');
+  await click(win,'probeSubmit');
+  await wait(() => win.webContents.executeJavaScript('!document.querySelector(".probe")'), 'manual rating saved');
   await click(win, 'collapse');
   await wait(() => win.getBounds().width < 220, 'compact');
   await snapshot('compact');
@@ -109,6 +114,8 @@ module.exports = async (main, getWidget, backend, origin) => {
   await click(win, 'stop');
   await click(win, 'confirm');
   await wait(() => !getWidget() && main.isVisible(), 'restore');
+  await wait(() => run('document.querySelector(".rating-summary")?.innerText.includes("1 in-session check-in")'), 'summary rating');
+  console.log('PASS: manual timer-only rating and session summary');
   const trials = await run(`fetch('/api/earth').then(r=>r.json())
     .then(d=>fetch('/api/earth/review/'+d.history[0].session_id)).then(r=>r.json()).then(d=>d.refocus)`);
   assert.equal(trials.map(r => r.outcome).join(','), 'declined,finish,paused');

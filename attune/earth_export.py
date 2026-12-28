@@ -15,7 +15,7 @@ QUERIES = {
         FROM selected s JOIN earth_probes p USING(session_id) JOIN earth_probe_answers a USING(probe_id)
         ORDER BY s.started_ms,p.trigger_ms,a.question""",
     "sessions": """SELECT s.session_id,s.started_ms,s.ended_ms,s.target_ms,s.active_ms,s.paused_ms,s.status,
-        s.star,s.reminder_mode,s.checkins_start,s.control_target_ms, length(s.task)>0 AS task_entered, s.vision_algorithm,s.eye_open,s.eye_closed,
+        s.star,s.reminder_mode,s.interval_min,s.checkins_start,s.control_target_ms, length(s.task)>0 AS task_entered, s.vision_algorithm,s.eye_open,s.eye_closed,
         s.end_attention,s.end_fatigue,s.rated_ms,
         COUNT(e.at_ms) AS samples,COALESCE(SUM(e.valid),0) AS valid_samples,
         ROUND(AVG(CASE WHEN e.valid AND NOT e.paused THEN (e.ear_left+e.ear_right)/2 END),5) AS work_ear,
@@ -33,7 +33,8 @@ QUERIES = {
         CASE WHEN e.kind IN ('start','Pause','Mark') THEN e.label END AS label,e.opened_ms,e.reason_ms
         FROM selected s JOIN earth_events e USING(session_id) ORDER BY e.session_id,e.at_ms,e.id""",
     "ratings": """SELECT w.session_id,w.wait_id,w.question,w.request_ms,w.shown_ms,w.answered_ms,
-        w.value,w.status,w.reply_ms FROM selected s JOIN earth_wait w USING(session_id)
+        w.value,w.status,w.reply_ms,
+        (w.answered_ms > w.reply_ms) AS answered_after_reply FROM selected s JOIN earth_wait w USING(session_id)
         ORDER BY w.session_id,w.request_ms,w.question""",
 }
 
@@ -71,7 +72,8 @@ interval_ms 为计入统计的采样间隔，上限 500 毫秒。perclos_60s_pct
 Mac 和 Windows 仅反映采集页面内的活动，不能当作全系统空闲时长。纯计时没有眼部样本。
 events.csv 是行为时间线。label 仅含模式、预设暂停原因或标记。opened_ms 为打开标记面板的时间，
 reason_ms 为选择暂停原因的时间。任务、备注、自由文本、对话、视频均不包含在研究包内。
-ratings.csv 仅含等待 AI 时的问卷，按 wait_id 关联。question 1 注意力 1–6，2 疲劳 0–100，
+source 为 manual 表示主动评分，periodic 表示按工作分钟定时提问。interval_min 是本轮开始时的定时间隔（0 关闭）。
+ratings.csv 只含 Ask AI 问卷。reply_ms 是首段到达时刻，首段后可再答 60 秒。answered_after_reply=1 代表作答时刻晚于首段，未作答或无回复时留空，按 wait_id 关联。question 1 注意力 1–6，2 疲劳 0–100，
 3 难度 1–7。request/shown/answered/reply 分别为请求、展示、回答、收到回复时间。缺失请参考 status。
 reminder_mode 为开始时的策略，auto 会从 Passive 学习后自动启用，passive 固定关闭。中途切换见 events。
 refocus.csv 的 adaptive 来源表示自动提醒。baseline_pct 为前 10 分钟有效工作样本的闭眼百分比，
