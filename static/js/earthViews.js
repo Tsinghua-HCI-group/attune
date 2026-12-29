@@ -344,7 +344,19 @@ export function historyList(state) {
     "History",
     `<section class="card history"><div class="pair"><h1>Session history</h1>
     ${button("Focus", state.session ? "Return to work" : "Plan a session", "link")}</div>
-    ${state.demo ? "" : `<div class="card pair study-export">
+    ${state.demo ? "" : `<div class="card pair study-export fatigue-export">
+      <div><h3>Fatigue report</h3>
+        <p>Up to three recent sessions with fatigue ratings. Active time excludes pauses.</p>
+        <small id="fatigueHint">Finish a session with a fatigue rating to view your report.</small>
+      </div>
+      <span id="fatigueFiles" hidden>
+        <button type="button" id="showFatigue" aria-controls="fatiguePanel" aria-expanded="false">View report</button>　
+        <a download href="/api/earth/fatigue.png">Chart (PNG)</a>　
+        <a class="primary" download href="/api/earth/fatigue.pdf">Report (PDF)</a>
+      </span>
+    </div>
+    <iframe id="fatiguePanel" title="Mental fatigue report" hidden></iframe>
+    <div class="card pair study-export">
       <div><h3>Study export · ${esc(state.study_code)}</h3>
         <p>${state.history.length} finished sessions · Includes timestamps, activity, eye measurements and ratings.
         Excludes task text, notes and AI conversations.</p>

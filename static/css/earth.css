@@ -1564,3 +1564,5 @@ body:has(#assistant:not([hidden])) .utilities { margin-top:3px; }
 body:has(#assistant:not([hidden])) .rate-now { display:none; }
 .rating-summary { display:grid; padding:11px 14px; gap:5px; background:#e2eef8; border-radius:14px; }
 .finish .card:has(.rating-summary) { gap:11px; }
+#fatiguePanel {width:100%; height: min(820px, 76vh); border:0; border-radius:20px; margin:12px 0;}
+#fatigueFiles:not([hidden]) {display:flex; flex-wrap:wrap; align-items:center; gap:12px;}

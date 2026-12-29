@@ -145,11 +145,17 @@ async function start() {
   session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) =>
     callback(!!trusted(wc) && permission === 'media' && details.mediaTypes?.join() === 'video'));
   session.defaultSession.on('will-download', (event, item, wc) => {
-    if (smoke || !trusted(wc) || item.getURL() !== origin + '/api/earth/study.zip') return;
+    if (smoke || !trusted(wc)) return;
+    const extension = new Map([
+      [origin + '/api/earth/study.zip', 'zip'],
+      [origin + '/api/earth/fatigue.pdf', 'pdf'],
+      [origin + '/api/earth/fatigue.png', 'png'],
+    ]).get(item.getURL());
+    if (!extension) return;
     item.setSaveDialogOptions({
-      title: 'Save study data',
+      title: extension === 'zip' ? 'Save study data' : 'Save fatigue report',
       defaultPath: path.join(app.getPath('downloads'), item.getFilename()),
-      filters: [{ name: 'ZIP archive', extensions: ['zip'] }],
+      filters: [{ name: extension.toUpperCase(), extensions: [extension] }],
     });
     item.once('done', (_, status) => {
       if (status === 'interrupted') dialog.showErrorBox('Attune', 'Export interrupted. Please try again.');

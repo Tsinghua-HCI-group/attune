@@ -185,7 +185,32 @@ function render() {
   if (page === "Camera") {
     root.innerHTML = cameraPage(s, camera.socket, data.camera, previewError);
     camera.attach();
-  } else if (page === "History") root.innerHTML = historyList(data);
+  } else if (page === "History") {
+    root.innerHTML = historyList(data);
+    const files = root.querySelector("#fatigueFiles");
+    const hint = root.querySelector("#fatigueHint");
+    if (files && data.history.length) {
+      const report = root.querySelector("#fatiguePanel");
+      const toggle = root.querySelector("#showFatigue");
+      toggle.onclick = () => {
+        if (!report.src) report.src = "/api/earth/fatigue.html";
+        report.hidden = !report.hidden;
+        toggle.setAttribute("aria-expanded", String(!report.hidden));
+        toggle.textContent = report.hidden ? "View report" : "Hide report";
+        if (!report.hidden) report.scrollIntoView({block: "start"});
+      };
+      fetch("/api/earth/fatigue.html", {method: "HEAD", cache: "no-store"})
+        .then(response => {
+          if (response.ok) {
+            hint.hidden = true;
+            files.hidden = false;
+          } else if (response.status !== 404) {
+            hint.textContent = "Report unavailable. Reopen History to retry.";
+          }
+        })
+        .catch(() => { hint.textContent = "Could not load the report. Reopen History to retry."; });
+    }
+  }
   else if (page === "Review") root.innerHTML = review(selected);
   else if (page === "Universe") root.innerHTML = universe(data);
   else if (s) root.innerHTML = widget(data, compact, panel);

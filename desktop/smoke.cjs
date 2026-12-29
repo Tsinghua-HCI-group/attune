@@ -153,12 +153,19 @@ module.exports = async (main, getWidget, backend, origin) => {
   const fs = require('node:fs');
   const profile = app.getPath('userData');
   fs.writeFileSync(path.join(profile, 'history.png'), (await main.webContents.capturePage()).toPNG());
+  await wait(() => run('!document.getElementById("fatigueFiles").hidden'), 'report links');
+  await run('document.getElementById("showFatigue").click()');
+  await wait(() => run('!!document.getElementById("fatiguePanel").contentDocument?.querySelector("#charts article")'), 'fatigue curves');
+  assert.ok(await run('document.getElementById("fatiguePanel").contentDocument.getElementById("advice").textContent.length > 10'));
+  await run('document.getElementById("showFatigue").click()');
+  assert.ok(await run('fetch("/api/earth/fatigue.pdf").then(r=>r.blob()).then(b=>b.slice(0,4).text()).then(t=>t==="%PDF")'));
+  console.log('PASS: fatigue curves, recommendations and PDF');
   let download;
   main.webContents.session.once('will-download', (event,item) => {
     item.setSavePath(path.join(profile, 'test.zip'));
     item.once('done', (_,status) => { download = status; });
   });
-  await run('document.querySelector(".study-export a").click()');
+  await run('document.querySelector("a[href$=zip]").click()');
   await wait(() => download, 'study download');
   assert.equal(download, 'completed');
   assert.equal(fs.readFileSync(path.join(profile, 'test.zip')).subarray(0,2).toString(), 'PK');

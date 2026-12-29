@@ -11,6 +11,7 @@ import aiohttp
 import numpy as np
 from aiohttp import web
 
+from . import fatigue
 from .earth_export import write_study_zip
 from .idle import DesktopIdle
 from .vision import EyeSignalEngine, cv2
@@ -253,6 +254,23 @@ def install(app, earth):
         headers = {"Content-Disposition": "attachment; filename=attune-session.json"} if export else {}
         return web.json_response(data, headers=headers)
 
+    async def fatigue_report(request):
+        if earth.demo:
+            raise web.HTTPForbidden(text="Demo data cannot be exported.")
+        fmt = request.match_info["fmt"]
+        sessions = fatigue.recent(earth)
+        if not sessions:
+            raise web.HTTPNotFound(text="Finish a session with a fatigue rating first.")
+        if request.method == "HEAD":
+            return web.Response(status=204, headers={"Cache-Control": "no-store"})
+        if fmt == "html":
+            return web.Response(text=fatigue.html_report(sessions), content_type="text/html",
+                                headers={"Cache-Control": "no-store", "X-Frame-Options": "SAMEORIGIN"})
+        body = await asyncio.to_thread(fatigue.render, sessions, "Recent sessions", fmt)
+        return web.Response(body=body, content_type="image/png" if fmt == "png" else "application/pdf",
+                            headers={"Cache-Control": "no-store",
+                                     "Content-Disposition": f'attachment; filename="Attune-Fatigue.{fmt}"'})
+
     async def study_zip(request):
         if earth.demo:
             raise web.HTTPForbidden(text="Demo data cannot be exported.")
@@ -381,6 +399,7 @@ def install(app, earth):
     app.router.add_get("/api/earth", state)
     app.router.add_post("/api/earth", action)
     app.router.add_get("/api/earth/study.zip", study_zip)
+    app.router.add_get("/api/earth/fatigue.{fmt:pdf|png|html}", fatigue_report)
     app.router.add_get("/api/earth/review/{sid}", review)
     app.router.add_get("/api/earth/video", video)
     app.router.add_post("/api/earth/assistant", assistant)

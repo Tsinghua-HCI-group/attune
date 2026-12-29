@@ -54,3 +54,5 @@ AI 首段到达后立即显示回复，尚未填完的问卷再保留 60 秒。�
 专注中随时点 Rate now 主动评分。无需摄像头或 AI，不占自动额度。手动卡保留 60 秒，可只答一题。
 点首页 Automatic check-ins 或浮窗底部模式名，在 Timed ratings 选 5、10 或 15 分钟，再选 Auto。定时默认关闭，可独立用于纯计时。暂停不计时，忙碌或冷却时不补发。自动提示共享每小时最多三次的额度。
 结束页显示本轮实际答过的过程问卷数和两项各自最近的分值。结束自评另计。
+
+History → Fatigue report → View report shows up to three recently rated sessions. Switch between Curves and Ratings to inspect scores and suggestions.

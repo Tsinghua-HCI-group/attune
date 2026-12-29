@@ -52,3 +52,9 @@
 - probes.csv 每候选一行。trigger_ms 为确认时刻，shown_ms 为首次可见确认，closed_ms 为终态时刻。均相对会话起点，包含暂停。A 看 window_start_ms 到 window_end_ms 和两窗有效时长。B 看 loss_start_ms、return_ms 和 trigger_ms。情境来自主动提交。不要把主观回答后的信号当成触发原因。
 - probe_answers.csv 每个已展示候选两行。缺答的 value 和 answered_ms 为空。0 是有效疲劳值。ratings.csv 只含应用内 AI 等待问卷。
 - 每小时展示数按已展示数除以有效研究工作小时数，并单独报告计时口径。提交率、跳过率和超时率分母用已展示事件数。按来源区分 suppressed、not_shown 和 shadow。另看展示延迟、各情境占比和缺答比例。撤权可另选删除眼部样本，包含候选生理摘要、可见性时间和基线。已经导出的文件需另行管理。
+
+## English fatigue reports
+
+In History, select **View report** to review up to three finished sessions with fatigue ratings from the current profile. Use **Curves** to compare sessions and **Ratings** to see individual scores and their sources. **Chart (PNG)** and **Report (PDF)** export the graph and a printable summary. The interactive view includes a suggestion for a future session. No external model is required.
+
+The horizontal axis counts active work minutes. AI points use request time, and other check-ins use display time. A pause or unanswered question breaks the line. A rating of zero is included. End ratings are marked separately and excluded from check-in averages. Timelines have different lengths, so compare their tick labels. The report only compares halves when each half contains at least two ratings. A suggested break is an experiment for the next session, not evidence that a break improves performance.
